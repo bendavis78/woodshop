@@ -1,0 +1,8 @@
+# PandaN log data must never be committed (see AGENTS.md)
+*.npz
+log.b64.txt
+research/ref/
+research/proc/
+research/*.png
+.playwright-mcp/
+__pycache__/
