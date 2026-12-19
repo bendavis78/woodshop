@@ -6,3 +6,4 @@ research/proc/
 research/*.png
 .playwright-mcp/
 __pycache__/
+node_modules/

@@ -43,6 +43,7 @@ canvas.v:active{cursor:grabbing}
 .btn:disabled{opacity:.45;cursor:default}
 .tools button[aria-pressed=true]{background:var(--acc);border-color:var(--acc);color:#fff}
 .key{position:absolute;right:10px;bottom:10px;display:flex;align-items:center;gap:12px;color:#e8dccd;font-size:13px;background:#1b1511cc;padding:6px 10px;border-radius:8px}
+.key{flex-wrap:wrap;justify-content:flex-end;row-gap:4px;max-width:calc(100% - 20px)}.key>*{white-space:nowrap}
 .key i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:5px;vertical-align:-1px}
 .sw{position:relative;cursor:pointer;display:inline-flex;align-items:center;border-radius:6px;padding:2px 4px;margin:-2px -4px}
 .sw:hover{background:#ffffff1a}
@@ -109,16 +110,16 @@ dialog .cardhd{margin-bottom:10px}
 .viewopts h2{font:600 14px "Space Grotesk",sans-serif;margin:0 0 4px}
 .viewopts .row{grid-template-columns:7.2em minmax(0,1fr) 4.4em}
 .plisthd{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}.plisthd h2{margin:0}
-#plist{list-style:none;margin:0 0 6px;padding:0;display:grid;gap:2px;max-height:min(40vh,300px);overflow:auto;overscroll-behavior:contain}
-#plist li{display:flex;align-items:center;gap:4px;border-radius:8px;border:1px solid transparent}
-#plist li.on{border-color:var(--acc);background:var(--bg)}
-#plist input{accent-color:var(--acc);width:18px;height:18px;margin:0 2px 0 8px;flex:none}
-#plist button{flex:1;min-width:0;display:flex;align-items:center;gap:8px;min-height:38px;padding:4px 8px;text-align:left;font:14px Inter,sans-serif;color:var(--ink);background:none;border:0;border-radius:8px;cursor:pointer}
-#plist button:hover{background:var(--bg)}
-#plist button:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
-#plist i{flex:none;width:14px;height:14px;border-radius:4px}
-#plist b{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#plist .bad{margin-left:auto}
+.plist{list-style:none;margin:0 0 6px;padding:0;display:grid;gap:2px;max-height:min(40vh,300px);overflow:auto;overscroll-behavior:contain}
+.plist li{display:flex;align-items:center;gap:4px;border-radius:8px;border:1px solid transparent}
+.plist li.on{border-color:var(--acc);background:var(--bg)}
+.plist input{accent-color:var(--acc);width:18px;height:18px;margin:0 2px 0 8px;flex:none}
+.plist button{flex:1;min-width:0;display:flex;align-items:center;gap:8px;min-height:38px;padding:4px 8px;text-align:left;font:14px Inter,sans-serif;color:var(--ink);background:none;border:0;border-radius:8px;cursor:pointer}
+.plist button:hover{background:var(--bg)}
+.plist button:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.plist i{flex:none;width:14px;height:14px;border-radius:4px}
+.plist b{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.plist .bad{margin-left:auto}
 .turnhd{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px}.turnhd h2{margin:0}
 .turnhd select{width:auto;min-width:5.5em}
 .turn{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:8px 0 14px}
@@ -126,6 +127,23 @@ dialog .cardhd{margin-bottom:10px}
 .turn span{grid-column:1/-1;font-size:13px;color:var(--mute)}
 .turn .ib{width:100%}
 #how{width:auto;flex:1;max-width:12em}
+.btn[aria-pressed=true]{background:var(--acc);border-color:var(--acc);color:#fff}
+.btn.wide{width:100%;margin-top:14px}
+.span2{grid-column:span 2;width:100%}
+/* on/off settings are switches, never highlighted buttons */
+.tog{display:inline-flex;align-items:center;gap:8px;cursor:pointer;font:500 14px Inter,sans-serif;color:var(--ink);min-height:36px;user-select:none}
+.tog input{appearance:none;flex:none;margin:0;width:30px;height:18px;border-radius:9px;background:#8a7867;position:relative;cursor:pointer;transition:background .15s}
+.tog input::before{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;transition:transform .15s}
+.tog input:checked{background:var(--acc)}.tog input:checked::before{transform:translateX(12px)}
+.tog input:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.tools .tog{padding:6px 10px;border-radius:8px;border:1px solid #4a3a2d;background:#2a211a;color:#f1e7da}
+.key i.pat-j{background:repeating-linear-gradient(135deg,#140e0a 0 2px,transparent 2px 5px),#c99a62}
+.key i.pat-x{background:repeating-linear-gradient(45deg,#140e0a 0 1px,transparent 1px 4px),repeating-linear-gradient(135deg,#140e0a 0 1px,transparent 1px 4px),#c99a62}
+.key i.pat-f{background:radial-gradient(circle,#140e0a 1.4px,transparent 1.8px) 1px 1px/6px 6px,#c99a62}
+#gl.marking{cursor:crosshair}
+.sep{border-top:1px solid var(--line);margin-top:18px;padding-top:14px}
+.kcount{color:var(--mute,#9b8b7a);font-size:13px}
+#tp-export select{width:100%}
 #repack.acc{background:var(--acc);border-color:var(--acc);color:#fff}
 .stale[hidden]{display:none}
 @media(max-width:820px){
@@ -162,8 +180,8 @@ dialog .cardhd{margin-bottom:10px}
 <div id="views" data-view="both">
   <section id="stage" class="pane">
     <canvas id="gl" class="v" aria-label="3D view of the assembly with the ring pattern; click a part to select it; drag to turn, middle or shift drag to pan, scroll or pinch to zoom"></canvas>
-    <div class="tools"><button id="v-fr">Front</button><button id="v-bl">Back</button><button id="v-top">Top</button><button id="explode" aria-pressed="false">Explode</button></div>
-    <div class="key"><label class="sw" title="Change the earlywood colour"><input type="color" id="col_e" value="#9a5a28" aria-label="Earlywood colour"><i id="sw_e"></i>earlywood</label><label class="sw" title="Change the latewood colour"><input type="color" id="col_l" value="#e6bd82" aria-label="Latewood colour"><i id="sw_l"></i>latewood</label><span><i style="background:#7d7d7d"></i>outside</span><button id="col_reset" class="swr" hidden title="Back to the default colours">Reset</button></div>
+    <div class="tools"><button id="v-fr">Front</button><button id="v-bl">Back</button><button id="v-top">Top</button><label class="tog"><input type="checkbox" role="switch" id="explode">Explode</label><label class="tog" title="Show only the selected parts"><input type="checkbox" role="switch" id="isolate">Isolate</label></div>
+    <div class="key"><label class="sw" title="Change the earlywood colour"><input type="color" id="col_e" value="#9a5a28" aria-label="Earlywood colour"><i id="sw_e"></i>earlywood</label><label class="sw" title="Change the latewood colour"><input type="color" id="col_l" value="#e6bd82" aria-label="Latewood colour"><i id="sw_l"></i>latewood</label><span><i style="background:#7d7d7d"></i>outside</span><span class="xk" hidden><i class="pat-j"></i>joint</span><span class="xk" hidden><i class="pat-x"></i>excluded</span><span class="xk" hidden><i class="pat-f"></i>fuzzy</span><button id="col_reset" class="swr" hidden title="Back to the default colours">Reset</button></div>
     <div id="status">Loading…</div>
   </section>
   <section id="logpane" class="pane">
@@ -174,22 +192,35 @@ dialog .cardhd{margin-bottom:10px}
 </div>
 <aside id="panel">
   <div role="tablist" aria-label="Controls">
-    <button role="tab" id="tab-parts" aria-controls="tp-parts" aria-selected="true">Parts</button>
     <button role="tab" id="tab-log" aria-controls="tp-log" aria-selected="false" tabindex="-1">Log</button>
+    <button role="tab" id="tab-parts" aria-controls="tp-parts" aria-selected="true">Parts</button>
+    <button role="tab" id="tab-export" aria-controls="tp-export" aria-selected="false" tabindex="-1">Export</button>
+  </div>
+  <div role="tabpanel" id="tp-log" aria-labelledby="tab-log" hidden>
+    <div id="logsize"></div>
+    <h2>Rings</h2>
+    <div id="procctl"></div>
   </div>
   <div role="tabpanel" id="tp-parts" aria-labelledby="tab-parts">
-    <div class="plisthd"><h2>Parts</h2><button class="btn" id="selall">Select all</button></div>
-    <ul id="plist" aria-label="Parts"></ul>
+    <div class="plisthd"><h2>Parts</h2><button class="btn selall">Select all</button></div>
+    <ul class="plist" id="plist" aria-label="Parts"></ul>
     <h2>Move</h2>
     <div id="pmove"></div>
     <div class="turnhd"><h2>Turn</h2><select id="tstep" aria-label="Turn step"><option value="90">90°</option><option value="45">45°</option><option value="15">15°</option><option value="5">5°</option><option value="1">1°</option></select></div>
     <div class="turn"><div><span>Along</span><button class="ib" data-turn="0,-1" aria-label="Turn about along axis, anticlockwise" title="Anticlockwise"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg></button><button class="ib" data-turn="0,1" aria-label="Turn about along axis, clockwise" title="Clockwise"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/></svg></button></div><div><span>Across</span><button class="ib" data-turn="1,-1" aria-label="Turn about across axis, anticlockwise" title="Anticlockwise"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg></button><button class="ib" data-turn="1,1" aria-label="Turn about across axis, clockwise" title="Clockwise"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/></svg></button></div><div><span>Depth</span><button class="ib" data-turn="2,-1" aria-label="Turn about depth axis, anticlockwise" title="Anticlockwise"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg></button><button class="ib" data-turn="2,1" aria-label="Turn about depth axis, clockwise" title="Clockwise"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/></svg></button></div></div>
     <div class="split"><select id="how" aria-label="Packing"><option value="balanced">Balanced</option><option value="compact">Compact</option><option value="flat">Flat</option></select><button class="btn" id="repack">Pack again</button></div>
   </div>
-  <div role="tabpanel" id="tp-log" aria-labelledby="tab-log" hidden>
-    <div id="logsize"></div>
-    <h2>Rings</h2>
-    <div id="procctl"></div>
+  <div role="tabpanel" id="tp-export" aria-labelledby="tab-export" hidden>
+    <div class="plisthd"><h2>Parts</h2><button class="btn selall">Select all</button></div>
+    <ul class="plist" id="xlist" aria-label="Parts to export with these settings"></ul>
+    <h2><label for="finish">Top finish</label></h2>
+    <select id="finish"></select>
+    <h2>Fuzzy skin</h2>
+    <div class="row"><label for="faces">Faces</label><select id="faces" class="span2"></select></div>
+    <div id="fuzzctl"></div>
+    <div class="plisthd sep"><h2>Excluded faces</h2><span class="kcount" id="kcount"></span></div>
+    <div class="split"><label class="tog" title="Click faces in the assembly view to exclude them from fuzzy skin"><input type="checkbox" role="switch" id="kmark">Mark by clicking</label><button class="btn" id="kclear">Clear all</button></div>
+    <button class="btn acc wide" id="export">Export 3MF</button>
   </div>
 </aside>
 </div>

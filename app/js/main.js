@@ -5,6 +5,7 @@ import {SCALE, placement, viewFromLog, obb, obbBounds, check, axisRot, mul3, app
 import {makeRenderer, viewMat, invFull} from './render.js';
 import {rayTri, rayBox, bounds} from './mesh.js';
 import {sampleParts} from './sample.js';
+import {EXPORT_DEF, FINISHES, FACES} from './export.js';
 
 const $ = id => document.getElementById(id);
 const esc = t => String(t).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -15,23 +16,27 @@ const LS = {get: (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ??
 // ---------- state ----------
 // ASM: the loaded assembly (geometry, not in history). S: everything the user changes; S.place, S.k and S.proc
 // are in the history. S.place[i] = {Q, t}: part i in the log's frame (layout.js); S.k = mm per log unit.
-let ASM = null, LOG = null, logVer = 0, stamp = null;
-let S = {place: [], k: SCALE, how: 'balanced', proc: {...PDEF}, sel: [0], explode: false, cam: {a: -1.1, e: .38, d: 300}, lcam: {a: -2.2, e: .5, d: 430}, boards: true, bark: true, cut: null};
+// S.keep[i] = part i's original triangles kept clear of fuzz (faces the user excluded); S.exp[i] = part i's export
+// settings {finish, fuzz, pdist}. Both are in the history.
+let ASM = null, LOG = null, logVer = 0, stamp = null, marking = false, isolate = false;
+let S = {place: [], keep: {}, exp: [], k: SCALE, how: 'balanced', proc: {...PDEF}, sel: [0], explode: false, cam: {a: -1.1, e: .38, d: 300}, lcam: {a: -2.2, e: .5, d: 430}, boards: true, bark: true, cut: null};
 const stampOf = () => JSON.stringify([S.k, S.proc, S.how]);   // what the last packing was made for
 
 // ---------- worker (falls back to this thread) ----------
 let W, seq = 0, inline = null; const pend = new Map();
-async function work(op, args) {
+async function work(op, args, onp) {
   if (W === undefined) try {
     W = new Worker(new URL('./worker.js', import.meta.url), {type: 'module'});
-    W.onmessage = e => { const p = pend.get(e.data.id); if (!p) return; pend.delete(e.data.id); e.data.error ? p.rej(new Error(e.data.error)) : p.res(e.data.result); };
+    W.onmessage = e => { const p = pend.get(e.data.id); if (!p) return; if (e.data.progress) return p.onp?.(...e.data.progress); pend.delete(e.data.id); e.data.error ? p.rej(new Error(e.data.error)) : p.res(e.data.result); };
     W.onerror = () => { W = null; for (const [, p] of pend) p.retry(); pend.clear(); };
   } catch { W = null; }
-  if (W) return new Promise((res, rej) => { const id = ++seq; pend.set(id, {res, rej, retry: () => work(op, args).then(res, rej)}); W.postMessage({id, op, args}); });
+  if (W) return new Promise((res, rej) => { const id = ++seq; pend.set(id, {res, rej, onp, retry: () => work(op, args, onp).then(res, rej)}); W.postMessage({id, op, args}); });
   inline ||= await import('./tasks.js').then(t => ({t, parts: []}));
   if (op === 'import') { const a = await inline.t.importFile(args.name, args.buf); inline.parts = a.parts; return a; }
   if (op === 'setParts') { inline.parts = args.parts.map(p => ({...p})); inline.t.analyse(inline.parts); return inline.parts.map(p => ({box: p.box, axes: p.axes})); }
   if (op === 'pack') return inline.t.packTask(inline.parts, args.k, args.proc, args.how);
+  if (op === 'contacts') return inline.t.contactsTask(inline.parts);
+  if (op === 'export') return inline.t.exportTask(inline.parts, args, onp);
 }
 
 // ---------- status ----------
@@ -47,12 +52,13 @@ async function setAssembly(a) {   // a = {name, parts, sample?}
   const B = a.parts.map(p => p.box), mn = [0,1,2].map(k => Math.min(...B.map(b => b.min[k]))), mx = [0,1,2].map(k => Math.max(...B.map(b => b.max[k])));
   ASM.centre = mn.map((x, k) => (x + mx[k])/2); ASM.size = Math.max(...mx.map((x, k) => x - mn[k]), 10);
   for (const R of [asmR, logR]) R.setParts(a.parts);
-  $('plist').innerHTML = '';
+  ASM.contacts = null; ASM.adj = []; fuzzKey = ''; a.parts.forEach((_, i) => { for (const o of 'jkz') asmR.setOverlay(o+i, null); });
+  for (const l of LISTS) l.innerHTML = '';
   $('asmname').textContent = a.sample ? 'sample: kumiko box' : a.name;
-  S.sel = [0]; S.cam = {a: -1.1, e: .38, d: ASM.size*2.1}; S.tgt = [...ASM.centre]; S.cut = null; S.ltgt = null;
+  S.sel = [0]; S.keep = {}; S.exp = a.parts.map(() => ({...EXPORT_DEF})); S.cam = {a: -1.1, e: .38, d: ASM.size*2.1}; S.tgt = [...ASM.centre]; S.cut = null; S.ltgt = null;
   const last = LS.get(LASTK, null);
   if (last?.asm === ASM.key && last.state?.place?.length === a.parts.length) restore(last.state); else await repack();
-  H = {list: [], idx: -1}; commit(); fitLog(); update(); status('');
+  H = {list: [], idx: -1}; keepUI(); commit(); fitLog(); update(); status('');
 }
 async function repack() {
   status('Packing…');
@@ -93,8 +99,12 @@ let asmR, logR, dirty = true, colors = {early: [0,0,0], late: [0,0,0]};
 const TINT = (h, a) => [parseInt(h.slice(1,3),16)/255, parseInt(h.slice(3,5),16)/255, parseInt(h.slice(5,7),16)/255, a];
 function asmItems() {
   const items = [];
-  ASM.parts.forEach((p, i) => { const P = placeOf(i); if (!P) return; const T = explodeT(i);
-    items.push({i, M: T, log: inv4(m4(T, P)), tint: isSel(i) ? TINT(p.color, .22) : null, draw: () => asmR.drawPart(i)}); });
+  ASM.parts.forEach((p, i) => { const P = placeOf(i); if (!P || (isolate && !isSel(i))) return; const T = explodeT(i);
+    const ex = UI.tab === 'export', L = inv4(m4(T, P));
+    items.push({i, M: T, log: L, tint: isSel(i) ? TINT(p.color, .22) : null, draw: () => asmR.drawPart(i)});
+    // export tab: patterns, not colours (the parts have colours): joints stripes, excluded cross-hatch, fuzzy dots
+    if (ex) for (const [key, pat] of [['j', 1], ['k', 2], ['z', 3]]) if (asmR.hasOverlay(key+i))
+      items.push({M: T, log: L, tint: TINT('#140e0a', .88), pat, over: true, draw: () => asmR.drawOverlay(key+i)}); });
   return items;
 }
 function drawAsm() {
@@ -171,29 +181,31 @@ function selBox() { const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, 
 function partsUI() {
   const C = checks(), all = S.sel.length === ASM.parts.length;
   if ($('plist').childElementCount !== ASM.parts.length) listParts();
-  [...$('plist').children].forEach((li, i) => { const on = isSel(i);
+  for (const l of LISTS) [...l.children].forEach((li, i) => { const on = isSel(i);
     li.classList.toggle('on', on); li.querySelector('input').checked = on; li.querySelector('.bad').hidden = !bad(C[i]); });
-  $('selall').disabled = all;
+  for (const b of document.querySelectorAll('.selall')) b.disabled = all;
   const sb = selBox(), k = S.k, R = [LOGH*k + 60, LOGR*k + 60, LOGR*k + 60];
   for (const [j] of MOVE) { const el = $('m_'+j); el.min = -Math.ceil(R[j]); el.max = Math.ceil(R[j]);
     const v = SGN[j]*sb.c[j]; if (document.activeElement !== el) el.value = v; $('m_'+j+'o').textContent = fmt(v.toFixed(1)) + ' mm'; }
   $('repack').classList.toggle('acc', stampOf() !== stamp);
 }
+// the part list, in the Parts and Export tabs: one selection
+const LISTS = [...document.querySelectorAll('.plist')];
 function listParts() {
-  $('plist').innerHTML = ASM.parts.map((q, i) => `<li><input type="checkbox" data-p="${i}" aria-label="Select ${esc(q.name)} too"><button data-only="${i}"><i style="background:${q.color}"></i><b>${esc(q.name)}</b><span class="bad warn" hidden title="Outside the log or overlapping another part">⚠</span></button></li>`).join('');
+  for (const l of LISTS) l.innerHTML = ASM.parts.map((q, i) => `<li><input type="checkbox" data-p="${i}" aria-label="Select ${esc(q.name)} too"><button data-only="${i}"><i style="background:${q.color}"></i><b>${esc(q.name)}</b><span class="bad warn" hidden title="Outside the log or overlapping another part">⚠</span></button></li>`).join('');
 }
-function panelsUI() { if (ASM && S.place.length) partsUI(); }
+function panelsUI() { if (ASM && S.place.length) { partsUI(); exportUI(); } }
 
 function update() {
   if (!ASM || !S.place.length) return;
   $('how').value = S.how; $('g_dia').value = 2*LOGR*S.k; $('g_diao').textContent = fmt((2*LOGR*S.k).toFixed(0)) + ' mm';
   for (const [k,,,,,u] of PROC) { $('p_'+k).value = S.proc[k]; $('p_'+k+'o').textContent = fmt(S.proc[k]) + (u ? ' ' + u : ''); }
-  $('explode').setAttribute('aria-pressed', S.explode);
+  $('explode').checked = S.explode;
   if (S.cut) { const rg = cutRange();
     for (const [k] of CUTS) { const el = $('c_'+k); el.min = rg[k][0]; el.max = rg[k][1]; el.value = S.cut[k]; el.disabled = !S.cut.on[k];
       $('c_'+k+'on').checked = S.cut.on[k]; $('c_'+k+'o').textContent = fmt(S.cut[k]) + ' mm'; } }
   $('c_boards').checked = S.boards; $('c_bark').checked = S.bark;
-  chkDirty = true; dirty = true; panelsUI();
+  chkDirty = true; dirty = true; panelsUI(); refreshFuzz();
 }
 // ---------- events ----------
 $('g_dia').addEventListener('input', e => { S.k = +e.target.value/(2*LOGR); $('g_diao').textContent = fmt(e.target.value) + ' mm'; chkDirty = true; dirty = true; });
@@ -233,10 +245,17 @@ function select(i, add) {
   if (add) { S.sel = isSel(i) ? (S.sel.length > 1 ? S.sel.filter(j => j !== i) : S.sel) : [...S.sel, i]; } else S.sel = [i];
   dirty = true; panelsUI(); }
 // the list: a name selects just that part; its box adds it to the selection or takes it out
-$('plist').addEventListener('click', e => { const b = e.target.closest('[data-only]'); if (b) select(+b.dataset.only, e.shiftKey || e.ctrlKey || e.metaKey); });
-$('plist').addEventListener('change', e => { const c = e.target.closest('[data-p]'); if (c) select(+c.dataset.p, true); });
-$('selall').addEventListener('click', () => { S.sel = ASM.parts.map((_, i) => i); dirty = true; panelsUI(); });
-$('explode').addEventListener('click', () => { S.explode = !S.explode; update(); });
+for (const l of LISTS) {
+  l.addEventListener('click', e => { const b = e.target.closest('[data-only]'); if (b) select(+b.dataset.only, e.shiftKey || e.ctrlKey || e.metaKey); });
+  l.addEventListener('change', e => { const c = e.target.closest('[data-p]'); if (c) select(+c.dataset.p, true); }); }
+for (const b of document.querySelectorAll('.selall')) b.addEventListener('click', () => { S.sel = ASM.parts.map((_, i) => i); dirty = true; panelsUI(); });
+$('explode').addEventListener('change', e => { S.explode = e.target.checked; update(); });
+// isolate: only the selected parts, and the view turns about them
+$('isolate').addEventListener('change', e => { isolate = e.target.checked;
+  if (isolate) { const B = S.sel.map(i => ASM.parts[i].box), mn = [0,1,2].map(k => Math.min(...B.map(b => b.min[k]))), mx = [0,1,2].map(k => Math.max(...B.map(b => b.max[k])));
+    S.tgt = mn.map((x, k) => (x + mx[k])/2); S.cam.d = Math.max(ASM.size*.4, Math.max(...mx.map((x, k) => x - mn[k]))*2.1); }
+  else { S.tgt = [...ASM.centre]; S.cam.d = ASM.size*2.1; }
+  dirty = true; });
 const views = {'v-fr': {a: -1.1, e: .38}, 'v-bl': {a: 2.05, e: .38}, 'v-top': {a: -1.5708, e: 1.45}};
 for (const id in views) $(id).addEventListener('click', () => { Object.assign(S.cam, views[id]); S.tgt = [...ASM.centre]; dirty = true; });
 const lviews = {'l-34': {a: -2.2, e: .5}, 'l-end': {a: Math.PI, e: .001}, 'l-side': {a: -Math.PI/2, e: .001}, 'l-top': {a: -Math.PI/2, e: 1.5}};
@@ -259,8 +278,8 @@ function pickAt(R, items, x, y) {
   const a = un(-1), b = un(1); let best = null;
   for (const it of items) { if (it.i == null) continue; const Mi = inv4(it.M), o = xf(Mi, a), e = xf(Mi, b), d = [e[0]-o[0], e[1]-o[1], e[2]-o[2]];
     const p = ASM.parts[it.i]; if (!rayBox(o, d, p.box)) continue;
-    for (let t = 0; t < p.f.length; t += 3) { const h = rayTri(o, d, p.v, p.f, t); if (h < (best?.t ?? Infinity)) best = {t: h, i: it.i}; } }
-  return best?.i ?? null;
+    for (let t = 0; t < p.f.length; t += 3) { const h = rayTri(o, d, p.v, p.f, t); if (h < (best?.h ?? Infinity)) best = {h, i: it.i, t: t/3}; } }
+  return best;
 }
 
 // ---------- orbit / pan / zoom ----------
@@ -292,7 +311,7 @@ const UIK = 'woodshop.ui.v2', UI = {tab: 'parts', view: matchMedia('(max-width:8
 const TABS = [...document.querySelectorAll('[role=tab]')];
 function showTab(id, focus) {
   for (const t of TABS) { const on = t.id === 'tab-' + id; t.setAttribute('aria-selected', on); t.tabIndex = on ? 0 : -1; $(t.getAttribute('aria-controls')).hidden = !on; if (on && focus) t.focus(); }
-  UI.tab = id; LS.set(UIK, UI); }
+  UI.tab = id; LS.set(UIK, UI); exportTab(); }
 for (const t of TABS) {
   t.addEventListener('click', () => showTab(t.id.slice(4)));
   t.addEventListener('keydown', e => { const i = TABS.indexOf(t), d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
@@ -369,18 +388,94 @@ function editValue(out) {
 document.addEventListener('click', e => { const o = e.target.closest('.row output'); if (o) editValue(o); });
 document.addEventListener('keydown', e => { const o = e.target.closest?.('.row output'); if (o && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); editValue(o); } });
 
+// ---------- export: top finish, fuzzy skin, excluded faces, the 3MF ----------
+const FUZZ = [['fuzz','Thickness',0,.5,.01,'mm'],['pdist','Point distance',.2,2,.05,'mm']];
+$('finish').innerHTML = '<option value="" hidden>Mixed</option>' + Object.entries(FINISHES).map(([k, [l]]) => `<option value="${k}">${l}</option>`).join('');
+$('fuzzctl').innerHTML = FUZZ.map(g => slider(g, EXPORT_DEF[g[0]], 'e_')).join('');
+$('faces').innerHTML = '<option value="" hidden>Mixed</option>' + Object.entries(FACES).map(([k, l]) => `<option value="${k}">${l}</option>`).join('');
+// the controls show the selected parts' settings ("Mixed" / "mixed" where they differ); changing one sets it on all of them
+function exportUI() {
+  if (!ASM || !S.exp.length) return; const X = S.sel.map(i => S.exp[i]), same = k => X.every(x => x[k] === X[0][k]);
+  $('finish').value = same('finish') ? X[0].finish : ''; $('faces').value = same('faces') ? X[0].faces : '';
+  for (const [k,,,,,u] of FUZZ) { const el = $('e_'+k); if (document.activeElement !== el) el.value = X[0][k];
+    $('e_'+k+'o').textContent = same(k) ? fmt(X[0][k]) + unit(u) : 'mixed'; }
+}
+const setExp = (k, v) => { for (const i of S.sel) S.exp[i] = {...S.exp[i], [k]: v}; };
+for (const k of ['finish', 'faces']) $(k).addEventListener('change', e => { setExp(k, e.target.value); exportUI(); commit(); });
+for (const [k,,,,,u] of FUZZ) {
+  $('e_'+k).addEventListener('input', e => { setExp(k, +e.target.value); $('e_'+k+'o').textContent = fmt(e.target.value) + unit(u); });
+  $('e_'+k).addEventListener('change', () => { exportUI(); commit(); }); }
+// the joints: found once per assembly, shown on the export tab
+function loadContacts() {
+  if (!ASM) return Promise.resolve(); const a = ASM;
+  return a.contactsP ||= work('contacts', {}).then(r => { if (ASM !== a) return; a.contacts = r; r.forEach((m, i) => asmR.setOverlay('j'+i, m)); dirty = true; });
+}
+// where the fuzzy skin goes: worked out again (in the worker) when the placement, exclusions or settings change
+let fuzzKey = '', fuzzBusy = false;
+async function refreshFuzz() {
+  if (!ASM || UI.tab !== 'export' || fuzzBusy) return; const key = JSON.stringify([S.place, S.keep, S.exp]); if (key === fuzzKey) return;
+  fuzzBusy = true; const a = ASM;
+  try { await loadContacts(); const r = await work('fuzz', {place: S.place, keep: S.keep, exp: S.exp});
+    if (ASM === a) { fuzzKey = key; r.forEach((f, i) => asmR.setOverlay('z'+i, {v: a.contacts[i].v, f})); dirty = true; } }
+  finally { fuzzBusy = false; }
+  refreshFuzz();   // catch up with changes made meanwhile
+}
+function exportTab() { const on = UI.tab === 'export';
+  for (const s of document.querySelectorAll('.xk')) s.hidden = !on;
+  if (!on && marking) markMode(false); refreshFuzz(); dirty = true; }
+function markMode(on) { marking = on; $('kmark').checked = on; $('gl').classList.toggle('marking', on); }
+$('kmark').addEventListener('change', e => markMode(e.target.checked));
+$('kclear').addEventListener('click', () => { S.keep = {}; keepUI(); commit(); });
+// a face = the triangles reached from the clicked one across edges that bend less than 25°
+function faceOf(i, t0) {
+  const p = ASM.parts[i], f = p.f, v = p.v;
+  if (!ASM.adj[i]) { const E = new Map(), A = Array.from({length: f.length/3}, () => []);
+    for (let t = 0; t < f.length/3; t++) for (let j = 0; j < 3; j++) { const a = f[3*t+j], b = f[3*t+(j+1)%3], key = a < b ? a+','+b : b+','+a, o = E.get(key);
+      if (o === undefined) E.set(key, t); else { A[t].push(o); A[o].push(t); } }
+    ASM.adj[i] = A; }
+  const nrm = t => { const a = 3*f[3*t], b = 3*f[3*t+1], c = 3*f[3*t+2], e1 = [v[b]-v[a], v[b+1]-v[a+1], v[b+2]-v[a+2]], e2 = [v[c]-v[a], v[c+1]-v[a+1], v[c+2]-v[a+2]];
+    const n = [e1[1]*e2[2]-e1[2]*e2[1], e1[2]*e2[0]-e1[0]*e2[2], e1[0]*e2[1]-e1[1]*e2[0]], l = Math.hypot(...n) || 1; return n.map(x => x/l); };
+  const seen = new Set([t0]), q = [t0], cos = Math.cos(25*Math.PI/180);
+  while (q.length) { const t = q.pop(), n = nrm(t);
+    for (const o of ASM.adj[i][t]) { if (seen.has(o)) continue; const m = nrm(o); if (n[0]*m[0] + n[1]*m[1] + n[2]*m[2] >= cos) { seen.add(o); q.push(o); } } }
+  return [...seen];
+}
+function toggleKeep(i, t) {
+  const cur = new Set(S.keep[i] || []), face = faceOf(i, t), on = !cur.has(t);
+  for (const x of face) on ? cur.add(x) : cur.delete(x);
+  if (cur.size) S.keep[i] = [...cur].sort((a, b) => a - b); else delete S.keep[i];
+  keepUI(); commit();
+}
+function keepUI() { if (!ASM) return;
+  ASM.parts.forEach((p, i) => { const ts = S.keep[i]; if (!ts?.length) return asmR.setOverlay('k'+i, null);
+    const f = new Uint32Array(3*ts.length); ts.forEach((t, j) => f.set(p.f.subarray(3*t, 3*t+3), 3*j)); asmR.setOverlay('k'+i, {v: p.v, f}); });
+  const n = Object.keys(S.keep).length; $('kcount').textContent = n ? `on ${n} part${n > 1 ? 's' : ''}` : 'none';
+  $('kclear').disabled = !n; dirty = true; }
+$('export').addEventListener('click', async () => {
+  const b = $('export'); b.disabled = true;
+  try {
+    status('Building the export…');
+    const r = await work('export', {place: S.place, k: S.k, proc: S.proc, keep: S.keep, opts: S.exp}, (i, n) => status(`Building part ${i+1} of ${n}…`));
+    const url = URL.createObjectURL(new Blob([r.buf], {type: 'model/3mf'})), a = document.createElement('a');
+    a.href = url; a.download = `${ASM.name} (woodshop).3mf`; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
+    if (r.notes.length) { status(`Exported. No recess on ${r.notes.join(', ')}: the fuzz may stand proud there.`, true); setTimeout(() => status(''), 9000); }
+    else status('');
+  } catch (err) { status('Export failed: ' + (err.message || err), true); console.error(err); }
+  finally { b.disabled = false; }
+});
+
 // ---------- history (this session) and saved layouts (this browser, per assembly) ----------
 let curName = '';   // the saved layout this one came from (or was last saved as)
 const SK = 'woodshop.saved.v3', LASTK = 'woodshop.last.v3', HMAX = 100;
 let H = {list: [], idx: -1};
-const snap = () => JSON.parse(JSON.stringify({place: S.place, k: S.k, how: S.how, proc: S.proc, stamp}));
-function restore(st) { const c = JSON.parse(JSON.stringify(st)); S.place = c.place; S.k = c.k; S.how = c.how || 'balanced'; S.proc = {...PDEF, ...c.proc}; stamp = c.stamp;
+const snap = () => JSON.parse(JSON.stringify({place: S.place, keep: S.keep, exp: S.exp, k: S.k, how: S.how, proc: S.proc, stamp}));
+function restore(st) { const c = JSON.parse(JSON.stringify(st)); S.place = c.place; S.keep = c.keep || {}; S.exp = c.place.map((_, i) => ({...EXPORT_DEF, ...c.exp?.[i]})); S.k = c.k; S.how = c.how || 'balanced'; S.proc = {...PDEF, ...c.proc}; stamp = c.stamp;
   S.sel = S.sel.filter(i => i < S.place.length); if (!S.sel.length) S.sel = [0];
-  LOG = genLog(S.proc); logVer++; chkDirty = true; }
+  LOG = genLog(S.proc); logVer++; chkDirty = true; keepUI(); }
 function commit() {
   const st = snap(), js = JSON.stringify(st); if (H.list[H.idx] && JSON.stringify(H.list[H.idx]) === js) return;
   H.list = H.list.slice(0, H.idx + 1); H.list.push(st); if (H.list.length > HMAX) H.list.shift(); H.idx = H.list.length - 1;
-  LS.set(LASTK, {asm: ASM.key, state: st}); histUI();
+  LS.set(LASTK, {asm: ASM.key, state: st}); histUI(); refreshFuzz();
 }
 function step(d) { const i = H.idx + d; if (i < 0 || i >= H.list.length) return; H.idx = i; restore(H.list[i]); LS.set(LASTK, {asm: ASM.key, state: H.list[i]}); histUI(); update(); }
 function histUI() { $('undo').disabled = H.idx <= 0; $('redo').disabled = H.idx >= H.list.length - 1; }
@@ -413,8 +508,8 @@ $('saved').addEventListener('click', e => {
 try {
   asmR = makeRenderer($('gl')); logR = makeRenderer($('logv'));
   const mod = e => e.shiftKey || e.ctrlKey || e.metaKey;
-  orbit($('gl'), () => S.cam, () => S.tgt ||= [...(ASM?.centre || [0,0,0])], () => [ASM ? ASM.size*.4 : 20, ASM ? ASM.size*10 : 3000], (x, y, e) => select(pickAt(asmR, asmItems(), x, y), mod(e)));
-  orbit($('logv'), () => S.lcam, () => S.ltgt ||= blockCentre(), () => [40, 4000], (x, y, e) => { if (S.boards) select(pickAt(logR, logItems().items, x, y), mod(e)); });
+  orbit($('gl'), () => S.cam, () => S.tgt ||= [...(ASM?.centre || [0,0,0])], () => [ASM ? ASM.size*.4 : 20, ASM ? ASM.size*10 : 3000], (x, y, e) => { const h = pickAt(asmR, asmItems(), x, y); if (marking && h) toggleKeep(h.i, h.t); else select(h?.i, mod(e)); });
+  orbit($('logv'), () => S.lcam, () => S.ltgt ||= blockCentre(), () => [40, 4000], (x, y, e) => { if (S.boards) select(pickAt(logR, logItems().items, x, y)?.i, mod(e)); });
   LOG = genLog(S.proc); requestAnimationFrame(frame);
   window.woodshop = {state: () => S, asm: () => ASM, checks: () => checks(), repack: () => repack().then(() => { commit(); update(); })};
   await loadSample();

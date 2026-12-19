@@ -4,5 +4,8 @@
   "scripts": {
     "test": "node --test tests/",
     "serve": "python3 research/serve.py"
+  },
+  "devDependencies": {
+    "manifold-3d": "4.0.0"
   }
 }

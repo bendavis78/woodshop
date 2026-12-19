@@ -13,11 +13,19 @@ vec3 shade(vec3 col, vec3 dp, vec3 eye) {
 }`;
 const FS = `#version 300 es
 precision highp float; precision highp int;
-in vec3 dp; uniform vec3 uEye, uEarly, uLate, uOut; uniform vec4 uTint; uniform mat4 uLogInv; uniform float uCut;
+in vec3 dp; uniform vec3 uEye, uEarly, uLate, uOut; uniform vec4 uTint; uniform mat4 uLogInv; uniform float uCut, uDpr; uniform int uPat;
 out vec4 o;
 ${FIELD_GLSL}
 ${LIGHT}
+// overlay patterns, in screen pixels: 1 stripes, 2 cross-hatch, 3 dots; the wood shows between the marks
+bool mark(int k) {
+  vec2 q = gl_FragCoord.xy/uDpr;
+  if (k == 1) return mod(q.x + q.y, 9.) < 3.;
+  if (k == 2) return mod(q.x + q.y, 9.) < 1.6 || mod(q.x - q.y, 9.) < 1.6;
+  vec2 c = mod(q, 7.) - 3.5; return dot(c, c) < 3.2;
+}
 void main(){
+  if (uPat > 0 && !mark(uPat)) discard;
   vec3 p = (uLogInv*vec4(dp, 1.)).xyz;
   float rho = rhoOf(p); bool out_ = rho > uR || abs(p.z) > uHalf;
   if (out_ && uCut > .5) discard;
@@ -44,7 +52,7 @@ export function makeRenderer(canvas) {
     gl.bindAttribLocation(p, 0, 'p'); gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
     const locs = {}; return {p, U: n => locs[n] ??= gl.getUniformLocation(p, n)}; };
   const P = prog(FS), B = prog(SFS), btex = gl.createTexture();
-  let vaos = [], logVer = -1, barkVer = -1, bark = null;
+  let vaos = [], overs = new Map(), logVer = -1, barkVer = -1, bark = null;
   const R = {gl, canvas,
     setParts(parts) {
       for (const x of vaos) { gl.deleteVertexArray(x.vao); gl.deleteBuffer(x.vb); gl.deleteBuffer(x.ib); }
@@ -55,6 +63,18 @@ export function makeRenderer(canvas) {
         gl.bindVertexArray(null); return {vao, vb, ib, n: p.f.length}; });
     },
     drawPart(i) { const x = vaos[i]; if (!x) return; gl.bindVertexArray(x.vao); gl.drawElements(gl.TRIANGLES, x.n, gl.UNSIGNED_INT, 0); },
+    // extra meshes drawn over the parts (joints, excluded faces): key -> {v, f}, or null to drop it
+    setOverlay(key, m) {
+      const o = overs.get(key); if (o) { gl.deleteVertexArray(o.vao); gl.deleteBuffer(o.vb); gl.deleteBuffer(o.ib); overs.delete(key); }
+      if (!m || !m.f.length) return;
+      const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+      const vb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vb); gl.bufferData(gl.ARRAY_BUFFER, m.v, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+      const ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, m.f, gl.STATIC_DRAW);
+      gl.bindVertexArray(null); overs.set(key, {vao, vb, ib, n: m.f.length});
+    },
+    hasOverlay: key => overs.has(key),
+    drawOverlay(key) { const x = overs.get(key); if (!x) return; gl.bindVertexArray(x.vao); gl.drawElements(gl.TRIANGLES, x.n, gl.UNSIGNED_INT, 0); },
     quads: (() => { const vao = gl.createVertexArray(); gl.bindVertexArray(vao); const vb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vb);
       gl.bufferData(gl.ARRAY_BUFFER, 18*3*4, gl.DYNAMIC_DRAW); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
       gl.bindVertexArray(null); return {vao, vb}; })(),
@@ -68,10 +88,13 @@ export function makeRenderer(canvas) {
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, btex); gl.uniform1i(U('uB'), 0); gl.uniform1i(U('uN'), log.B.length);
       gl.uniform3fv(U('uH'), log.H); gl.uniform3fv(U('uP'), log.P); gl.uniform1f(U('uKink'), log.kink); gl.uniform1f(U('uR'), LOGR); gl.uniform1f(U('uHalf'), LOGH);
       gl.uniform3fv(U('uEarly'), colors.early); gl.uniform3fv(U('uLate'), colors.late); gl.uniform3fv(U('uOut'), [.49,.49,.49]);
-      gl.uniformMatrix4fv(U('uV'), true, new Float32Array(V)); gl.uniform3fv(U('uEye'), eye);
+      gl.uniformMatrix4fv(U('uV'), true, new Float32Array(V)); gl.uniform3fv(U('uEye'), eye); gl.uniform1f(U('uDpr'), Math.min(devicePixelRatio, 2));
       gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.depthFunc(gl.LESS); cull ? gl.enable(gl.CULL_FACE) : gl.disable(gl.CULL_FACE);
       for (const it of items) { gl.uniformMatrix4fv(U('uM'), true, new Float32Array(it.M)); gl.uniformMatrix4fv(U('uLogInv'), true, new Float32Array(it.log));
-        gl.uniform4fv(U('uTint'), it.tint || [0,0,0,0]); gl.uniform1f(U('uCut'), it.cut ? 1 : 0); it.draw(); }
+        gl.uniform4fv(U('uTint'), it.tint || [0,0,0,0]); gl.uniform1f(U('uCut'), it.cut ? 1 : 0); gl.uniform1i(U('uPat'), it.pat || 0);
+        if (it.over) { gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(-1, -2); gl.depthFunc(gl.LEQUAL); }
+        it.draw();
+        if (it.over) { gl.disable(gl.POLYGON_OFFSET_FILL); gl.depthFunc(gl.LESS); } }
       if (shell) {
         if (barkVer !== ver) { const b = barkMesh(log); barkVer = ver;
           if (!bark) { bark = {vao: gl.createVertexArray(), vb: gl.createBuffer(), ib: gl.createBuffer()}; gl.bindVertexArray(bark.vao);

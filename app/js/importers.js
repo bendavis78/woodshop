@@ -3,7 +3,7 @@
 // the bodies were not fused into one.
 import {splitShells} from './mesh.js';
 
-const FFLATE = 'https://cdn.jsdelivr.net/npm/fflate@0.8.2/esm/browser.js';
+export const FFLATE = 'https://cdn.jsdelivr.net/npm/fflate@0.8.2/esm/browser.js';
 
 export async function readAssembly(name, buf) {
   const ext = name.toLowerCase().split('.').pop();

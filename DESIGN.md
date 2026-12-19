@@ -22,7 +22,8 @@ It grew out of the go-board project's kumiko box (`~/Documents/3D Printing/go-bo
 - The kumiko box is the demo shown on load; there is no menu item to reopen it.
 - The first prototype's auto layout (show faces, corner wraps, matching, figure scoring) is retired to
   `research/autolayout/`: the app makes no aesthetic choices.
-- Not built yet: joints / keep-outs, modifier generation, 3MF export.
+- Export (`export.js`, Export tab): joints found by contact, excluded faces marked by clicking, earlywood skins,
+  fuzzy free sides sunk by the fuzz, a PrusaSlicer 3 project with no presets. Kumiko box: ~5 s, 15 MB.
 - Artifact of the go-board version (it also has the PandaN comparison switch, key L):
   https://claude.ai/artifact/GgqCZht6GFS9bAQDdktXBT
 
@@ -92,16 +93,31 @@ x_log_mm = Q·(x_world − c) + t, c being the centre of the part's box (`layout
 2. **Box axes** (built: `mesh.js partAxes`). Each part's box axes are the world axes, unless a box turned about a
    world axis (or the principal axes) is 7 % smaller.
 3. **Pack** (built: `layout.js pack`), see "Packing" below. Then the user arranges the parts.
-4. **Find joints.** A face that touches another part in the assembly is a joint. It gets no fuzz and no recess,
-   and every other edge is free. (The kumiko box drew these zones by hand.)
-5. **Build modifiers** per part, in a worker (port of `kumiko_wood.py` `build()`):
-   - earlywood = log ∩ part neighbourhood. Through the top 0.6 mm, use the show face's band outline extruded
-     straight down: rings are nearly level there and would wander layer by layer.
-   - trim to a thin skin of the part (grow 0.3 by axis shifts);
-   - free edges: earlywood gets fuzzy skin, sunk sideways by the fuzz thickness (16 shifted copies of the outside);
-   - keep-outs drawn by the user (hinges, magnet pockets, press fits).
-6. **Export 3MF** with per-object and per-volume settings. PrusaSlicer format first (`Slic3r_PE_model.config`,
-   written directly: no PrusaSlicer round trip in the browser). Orca/Bambu later.
+4. **Find joints** (built: `export.js contactTest`). A surface within 0.4 mm of another part in the assembly is a
+   joint (the kumiko box's fits are 0.2 mm). A triangle is a joint when its middle touches (two or three corners in
+   contact, or one and its centroid); contact edges are refined to 0.25 mm. (Requiring all three corners left a fuzzy
+   fringe round every joint, e.g. in the end panels' mortise corners.) Excluded faces are faces the user clicks (triangles reached across edges
+   that bend under 25°), for fits against things not in the file: wedges, magnets, pins, inserts. Neither gets fuzz
+   or a recess.
+5. **Build modifiers** per part (built: `export.js buildPart`), in the worker, on the part's surface in its print
+   pose (the log's up is the print's up, so turning a part in the log chooses how it prints):
+   - refine the mesh: edges over 3 mm, edges where the rings bend away from a straight line by 0.02 mm, and edges
+     over 0.5 mm that cross a contact boundary are split (conforming, so the mesh stays closed);
+   - cut every triangle along the band boundaries: exact isolines of `rhoAt`, the field the preview draws;
+   - thicken the earlywood pieces into closed skins, 0.3 mm out and 0.6 mm in: on top faces straight down (the
+     face's band outline, so every top layer gets the same pattern), elsewhere along the vertex normal;
+   - which free sides (not top, bottom, joint or excluded) get fuzz is the part's **Faces** setting: *outside
+     edges* (default: a level ray straight out from the side, in the print pose, leaves the part without hitting
+     it; walls facing another wall — kumiko grooves, wedge slots, holes — stay smooth) or *all free sides*. More
+     face rules may come; it is a dropdown for that reason;
+   - fuzzy sides: the fuzzy skin modifier, and the part is sunk sideways by the
+     fuzz thickness under it (manifold-3d 4.0.0 difference, jsDelivr; mitred at corners).
+6. **Export 3MF** (built: `export.js project`): a PrusaSlicer 3 project (`3D/3dmodel.model` +
+   `Metadata/PrusaSlicer3_project.json`) with `config_containers: []`, so PrusaSlicer keeps the user's printer,
+   filament and print presets. Object: `fill_angle` 45, no ironing. Earlywood skins: `fill_angle` 135 and the top
+   finish's `top_fill_pattern` (finish "none": no earlywood skins, so no ring pattern); free sides add `fuzzy_skin` external, thickness and point distance. Parts sit in
+   rows on the bed; the user arranges them. Checked with the PrusaSlicer 3 CLI (it loads and slices; the fuzz,
+   the recess and the crossed top lines show in the G-code). Orca/Bambu later.
 
 ## Packing
 
@@ -150,21 +166,31 @@ parts (greedy, about n² log n).
 ### Current layout
 
 Header (title, Import / Save / Load buttons with icons, which fold into a menu button on phones, Assembly / Both / Log view switch, undo, redo) · two 3D panes (assembly and log;
-click a part in either to select it; Shift, Ctrl or Cmd-click adds or removes it) · tabbed panel: **Parts**
+click a part in either to select it; Shift, Ctrl or Cmd-click adds or removes it) · tabbed panel: **Log** (diameter,
+then the ring generator), **Parts**
 (the part list: a name selects that part alone, its checkbox adds or removes it, "Select all"; ⚠ marks a part outside the log or
 overlapping another; **Move**: along / across / depth (from the log's centre, positive going down)
 sliders for the selection's centre; **Turn**: a step (90° to 1°) and two buttons per axis, about the selection's
-centre; the packing strategy and **Pack again**), **Log** (diameter, then the ring generator). The log view's own options (section cuts,
+centre; the packing strategy and **Pack again**), **Export** (the same part list and selection; then, for the
+selected parts, top finish: crossed lines / Hilbert curve / concentric / none, and fuzzy skin thickness and point
+distance and **Faces** (outside edges / all free sides), shown as "mixed" where they differ; excluded faces: **Mark by clicking**
+(a switch) then click faces in the assembly view, **Clear all**; **Export 3MF**). On the Export tab the assembly view
+marks joints with stripes, excluded faces with cross-hatching and the faces that will get fuzz with dots: patterns
+in near-black, not colours, so they never read as part colours. The assembly view's **Explode** and **Isolate**
+(only the selected parts, the view centred on them: for faces hidden inside the assembly) are switches. The log view's own options (section cuts,
 parts, bark) are in a **View** panel in that pane, collapsed by default and remembered.
 The first screen is the kumiko box as a demo (not reachable again from the menu); dropping a file anywhere opens it. The last layout of an assembly is
 restored when the same file is opened again (keyed by name and every part's box).
 
 ### Open questions (to work through)
 
-- **Print orientation:** with no show face, which face of a part prints up? The face that is up in the log is the
-  obvious default.
+- **Print orientation:** the face that is up in the log prints up. Should a part be flippable for printing
+  without moving it in the log?
+- **Concentric top finish:** go-board split wide earlywood bands into thin sub-bands (alternating fill angles) so
+  concentric loops follow the band instead of seaming in the middle. Not ported yet.
 - **Moving:** dragging parts in the log view, and snapping a part to touch another, are not built.
-- **Export:** settings that matter (recipe, fuzz, layer height, slicer target), and progress for a long build.
+- **Export:** layer height (go-board used 0.15; left to the print preset now), slicer targets after PrusaSlicer, file
+  size (the kumiko box is 82 MB of XML, 15 MB zipped).
 - **Phone:** is building on a phone a goal, or is it view/tune only?
 - **Naming of generator controls** for people who aren't woodworkers (presets like "flat-sawn oak", "wild figure"?).
 
@@ -200,3 +226,15 @@ restored when the same file is opened again (keyed by name and every part's box)
   stream from the seed, so ring settings no longer reshape the log (they used to: one shared stream).
 - 2026-12-19: packing strategies, picked by the user: balanced (default: shortest longest side), compact (least
   volume), flat (one layer, thinnest side up).
+- 2026-12-19: export: joints found by contact (0.4 mm) plus faces the user excludes by clicking; no hand-drawn zones. One top
+  finish for the whole export (crossed lines, Hilbert curve, concentric). The project carries per-object and
+  per-volume settings only: presets stay with the slicer (`config_containers` empty). A part prints the way it
+  lies in the log.
+- 2026-12-19: export settings (top finish, fuzzy skin) are per part, set on the selected parts from the Export tab's
+  part list (the same selection as the Parts tab); finish "none" leaves a part without ring pattern (e.g. a carved
+  lid with too many faces to exclude one by one). This supersedes "one top finish for the whole export". Tab order:
+  Log, Parts, Export.
+- 2026-12-19: on/off settings are switches, never buttons that stay highlighted (it wasn't clear a highlighted button
+  was a toggle). Export overlays are patterns, not colours. Fuzzy skin goes on outside edges by default (per part,
+  "Faces"), so carved patterns, slots and holes need no clicking; excluded faces remain for exceptions; "Isolate"
+  makes hidden faces reachable.

@@ -34,16 +34,18 @@ Earlywood = dark band = odd band index; latewood = light.
   `log.js` (generator + CPU field + GLSL twin), `mat.js`, `mesh.js` (split, box axes, exposure), `importers.js`
   (3MF / STL / OBJ), `layout.js` (placement maths, packing, checks), `render.js` (WebGL2),
   `tasks.js` + `worker.js` (heavy steps off the main thread), `sample.js` (the kumiko box),
-  `main.js` (UI). The kumiko box is the sample assembly (`meta.json`, `parts.b64.txt`: base64, since the artifact
+  `export.js` (joints, earlywood skins, fuzz recess, the PrusaSlicer 3 project), `main.js` (UI). The kumiko box is the sample assembly (`meta.json`, `parts.b64.txt`: base64, since the artifact
   host serves no raw binary).
-- `tests/`: `node --test tests/` (or `npm test`): splitting, box axes, packing (kumiko box and synthetic assemblies).
+- `tests/`: `node --test tests/` (or `npm test`; run `npm install` once for manifold-3d): splitting, box axes, packing,
+  export (kumiko box and synthetic assemblies).
 - `research/`: Python used to measure PandaN's log and design the generator (`proclog.py` is the numpy twin of the
   JS generator; seeds do not match between the two).
 
 ## Code
 
 - Plain scripts or ES modules, no bundler until there is a real reason; pin any CDN library to an exact version.
-- Libraries planned: `manifold-3d` (WASM) for booleans/level sets, `fflate` for writing 3MF zips.
+- Libraries: `manifold-3d` 4.0.0 (WASM, booleans for the recess) and `fflate` 0.8.2 (3MF zips), both from jsDelivr in
+  the browser; tests load manifold-3d from `node_modules` (devDependency).
 - Heavy geometry runs in Web Workers so the page stays responsive.
 - Units: the log works in "log units" (the generator's own, ring width ~2.1); the scale (default 0.5, set as the log's diameter) maps
   them to mm. Parts are in mm.
@@ -54,9 +56,11 @@ Earlywood = dark band = odd band index; latewood = light.
   with plain `http.server` the browser (and Playwright's persistent profile) keeps stale ES modules that `?v=N`
   on the page URL doesn't reach. `window.woodshop` exposes state / reports for checks.
 - Packing changes: run `node --test tests/` and compare the printed fill and time.
+- Export changes: slice the result with the PrusaSlicer 3 flatpak CLI and look at the G-code (fuzzy walls, top lines).
 - Check UI changes in a real browser (Playwright): desktop ~1440×860 and phone 390×844, with no page scroll, no
   sideways overflow, and no console errors. Look at the screenshots; show renders to the user for visual work.
 - Python tools run with `uv run --with ...`; never pip.
+- Publishing: `.github/workflows/pages.yml` runs the tests and deploys `app/` to GitHub Pages on every push to main.
 
 ## Slicers
 
