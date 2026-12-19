@@ -1,9 +1,12 @@
 // Read an assembly file into named parts: 3MF (objects and components), STL (ASCII or binary) and OBJ.
 // Every mesh is split into its separate bodies, so an assembly saved as one mesh still comes apart, as long as
 // the bodies were not fused into one.
-import {splitShells} from './mesh.js';
+import {splitShells, volume} from './mesh.js';
 
 export const FFLATE = 'https://cdn.jsdelivr.net/npm/fflate@0.8.2/esm/browser.js';
+
+// reverse every triangle's winding, in place
+function flip(f) { for (let t = 0; t < f.length; t += 3) { const a = f[t+1]; f[t+1] = f[t+2]; f[t+2] = a; } }
 
 export async function readAssembly(name, buf) {
   const ext = name.toLowerCase().split('.').pop();
@@ -16,12 +19,13 @@ export async function readAssembly(name, buf) {
   for (const o of objs) {
     if (!o.f.length) continue;
     const bodies = splitShells(o.v, o.f);
+    for (const b of bodies) if (volume(b.v, b.f) < 0) flip(b.f);   // inside out (wound the wrong way): turn it right side out
     bodies.forEach((b, i) => parts.push({name: bodies.length < 2 ? o.name : objs.length === 1 ? `Part ${i+1}` : `${o.name} ${i+1}`, v: b.v, f: b.f}));
   }
   if (!parts.length) throw new Error('No triangles found in that file.');
   const seen = new Map();   // keep names unique
   for (const p of parts) { const n = (seen.get(p.name) || 0) + 1; seen.set(p.name, n); if (n > 1) p.name += ` (${n})`; }
-  return {name: base(name), parts, fused: objs.length === 1 && parts.length === 1};
+  return {name: base(name), parts};
 }
 const base = n => n.replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '');
 

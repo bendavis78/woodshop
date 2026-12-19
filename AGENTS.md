@@ -33,7 +33,8 @@ Earlywood = dark band = odd band index; latewood = light.
 - `app/`: the page. `index.html` (markup + CSS) and `js/` (ES modules, no build step):
   `log.js` (generator + CPU field + GLSL twin), `mat.js`, `mesh.js` (split, box axes, exposure), `importers.js`
   (3MF / STL / OBJ), `layout.js` (placement maths, packing, checks), `render.js` (WebGL2),
-  `tasks.js` + `worker.js` (heavy steps off the main thread), `sample.js` (the kumiko box),
+  `tasks.js` + `worker.js` (heavy steps off the main thread), `gizmo.js` (move / rotate handles in the log view),
+  `viewcube.js` (the views' orientation cubes), `sample.js` (the kumiko box),
   `export.js` (joints, earlywood skins, fuzz recess, the PrusaSlicer 3 project), `main.js` (UI). The kumiko box is the sample assembly (`meta.json`, `parts.b64.txt`: base64, since the artifact
   host serves no raw binary).
 - `tests/`: `node --test tests/` (or `npm test`; run `npm install` once for manifold-3d): splitting, box axes, packing,
@@ -64,5 +65,7 @@ Earlywood = dark band = odd band index; latewood = light.
 
 ## Slicers
 
-PrusaSlicer 3 (flatpak) is the user's slicer and the first export target; OrcaSlicer / Bambu Studio come later and
-need their own config format (`Metadata/model_settings.config`) and setting names.
+PrusaSlicer 3 (flatpak) is the user's slicer and the first export target. OrcaSlicer (`/usr/bin/orca-slicer`, 2.5.3)
+is the second: its own 3MF layout (`Metadata/model_settings.config`) and setting names (`ORCA_KEYS` in export.js).
+Check Orca exports with its CLI: `--export-3mf` round trip, then `--slice 0` (the default printer needs `G92 E0` in
+`layer_change_gcode` before it slices). Bambu Studio shares the format but is not installed or tested.

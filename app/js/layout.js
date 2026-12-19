@@ -62,16 +62,15 @@ function rotFor(p, axes) {   // axes[j] = the part's box axis along view axis j
 
 // Pack the parts as boxes, biggest first, each touching an earlier box face to face, never overlapping one, and
 // inside the log if it can be. Where it goes depends on the strategy:
-//   balanced: the packed block's longest side as short as it can be, then its middle side, then its shortest
-//             (sides compared longest first, to the half mm), then least volume;
-//   compact:  least volume;
-//   flat:     every part lying flat (thinnest side up), all in one layer, then least volume.
+//   stacked: the parts close together: the packed block's longest side as short as it can be, then its middle
+//            side, then its shortest (sides compared longest first, to the half mm), then least volume;
+//   flat:    every part lying flat (thinnest side up), all in one layer, then least volume.
 // Ties go to the spot nearest the middle of the log.
-export const STRATEGIES = ['balanced', 'compact', 'flat'];
+export const STRATEGIES = ['stacked', 'flat'];
 const sides = (lo, hi) => [0,1,2].map(j => Math.round(2*(hi[j] - lo[j]))/2).sort((a, b) => b - a);
 const cmpKey = (a, b) => { for (let q = 0; q < a.length; q++) if (Math.abs(a[q] - b[q]) > 1e-6) return a[q] - b[q]; return 0; };
 // Greedy, so it runs a few times (different orders, the first part laid each way) and keeps the tightest result.
-export function pack(parts, k, L, how = 'balanced') {
+export function pack(parts, k, L, how = 'stacked') {
   const ids = parts.map((_, i) => i), ext = i => parts[i].axes.map(a => a.ext).sort((a, b) => b - a);
   const orders = [(a, b) => vol(parts[b]) - vol(parts[a]), (a, b) => ext(b)[0] - ext(a)[0], (a, b) => ext(b)[0]*ext(b)[1] - ext(a)[0]*ext(a)[1]]
     .map(f => [...ids].sort((a, b) => f(a, b) || a - b));
@@ -97,7 +96,7 @@ function settle(parts, place, k, L) {
   return place;
 }
 function packOnce(parts, k, L, order, first, how) {
-  const flat = how === 'flat', score = (sd, v) => how === 'balanced' ? [...sd, v] : [v];
+  const flat = how === 'flat', score = (sd, v) => how === 'stacked' ? [...sd, v] : [v];
   let nOut = 0;
   const boxes = [], out = new Array(parts.length), lo0 = [Infinity, Infinity, Infinity], hi0 = [-Infinity, -Infinity, -Infinity];
   for (const i of order) {

@@ -12,8 +12,8 @@ export function packTask(parts, k, proc, how) { const t0 = performance.now(), pl
 export const contactsTask = parts => contactMeshes(parts);
 export const fuzzTask = (parts, {place, keep, exp}) => fuzzFaces(parts, place, keep, exp);
 // -> {buf: the .3mf (ArrayBuffer), notes: parts whose recess failed}
-export async function exportTask(parts, {place, k, proc, keep, opts}, progress) {
-  const {files, notes} = await exportProject(parts, place, k, proc, keep, opts, progress);
+export async function exportTask(parts, {place, k, proc, keep, opts, slicer}, progress) {
+  const {files, notes} = await exportProject(parts, place, k, proc, keep, opts, progress, slicer);
   const {zipSync} = await import(FFLATE);
   const z = zipSync(files, {level: 6});
   return {buf: z.buffer.slice(z.byteOffset, z.byteOffset + z.byteLength), notes};

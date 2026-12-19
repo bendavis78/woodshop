@@ -2,12 +2,19 @@
 import {m4, inv4, xf, T4, I4} from './mat.js';
 import {genLog, PDEF, PROC, LOGR, LOGH} from './log.js';
 import {SCALE, placement, viewFromLog, obb, obbBounds, check, axisRot, mul3, app3} from './layout.js';
+import * as GZ from './gizmo.js';
+import {makeCube, tween} from './viewcube.js';
 import {makeRenderer, viewMat, invFull} from './render.js';
 import {rayTri, rayBox, bounds} from './mesh.js';
 import {sampleParts} from './sample.js';
-import {EXPORT_DEF, FINISHES, FACES} from './export.js';
+import {EXPORT_DEF, FINISHES, FACES, SLICERS, fuzzOn} from './export.js';
 
 const $ = id => document.getElementById(id);
+// turn a control off or on; while off, its tooltip says how to turn it on (data-off), and its own title comes back after
+function dis(el, off) {
+  if ('disabled' in el) el.disabled = off;
+  if (el.dataset.off) { el.dataset.tip ??= el.title; el.title = off ? el.dataset.off : el.dataset.tip; }
+}
 const esc = t => String(t).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt = v => String(+(+v).toFixed(2));
 const LS = {get: (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
@@ -19,7 +26,7 @@ const LS = {get: (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ??
 // S.keep[i] = part i's original triangles kept clear of fuzz (faces the user excluded); S.exp[i] = part i's export
 // settings {finish, fuzz, pdist}. Both are in the history.
 let ASM = null, LOG = null, logVer = 0, stamp = null, marking = false, isolate = false;
-let S = {place: [], keep: {}, exp: [], k: SCALE, how: 'balanced', proc: {...PDEF}, sel: [0], explode: false, cam: {a: -1.1, e: .38, d: 300}, lcam: {a: -2.2, e: .5, d: 430}, boards: true, bark: true, cut: null};
+let S = {place: [], keep: {}, exp: [], k: SCALE, how: 'stacked', proc: {...PDEF}, sel: [0], explode: false, cam: {a: -1.1, e: .38, d: 300}, lcam: {a: -2.2, e: .5, d: 430}, boards: true, bark: true, cut: null};
 const stampOf = () => JSON.stringify([S.k, S.proc, S.how]);   // what the last packing was made for
 
 // ---------- worker (falls back to this thread) ----------
@@ -43,10 +50,9 @@ async function work(op, args, onp) {
 function status(t, err) { const s = $('status'); s.hidden = !t; s.textContent = t || ''; s.classList.toggle('err', !!err); }
 
 // ---------- loading ----------
-const PALETTE = ['#ff6b57','#5aa7ff','#ffa24a','#46d6e6','#7bd66a','#c49bff','#ffd84a','#ff7ac6','#9be15d','#6b8cff','#ffb38a','#4fe0b0'];
 async function setAssembly(a) {   // a = {name, parts, sample?}
   curName = '';
-  ASM = a; a.parts.forEach((p, i) => { p.color = PALETTE[i % PALETTE.length]; p.box ||= bounds(p.v); });
+  ASM = a; a.parts.forEach(p => { p.box ||= bounds(p.v); });
   // saved layouts hold part placements against the parts' world positions, so the key includes where every part is
   ASM.key = `${a.name}:${a.parts.length}:` + a.parts.map(p => `${p.f.length}@${[...p.box.min, ...p.box.max].map(x => x.toFixed(1)).join(',')}`).join(';');
   const B = a.parts.map(p => p.box), mn = [0,1,2].map(k => Math.min(...B.map(b => b.min[k]))), mx = [0,1,2].map(k => Math.max(...B.map(b => b.max[k])));
@@ -75,15 +81,39 @@ async function loadSample() {
   parts.forEach((p, i) => Object.assign(p, r[i]));
   await setAssembly({name: 'kumiko box', parts, sample: true});
 }
+// the last imported file, kept in this browser (IndexedDB: meshes are too big for localStorage) so a reload opens it
+// again; its layout comes back from LASTK, which is keyed by the assembly
+const FILEDB = {
+  db: () => new Promise((ok, no) => { const r = indexedDB.open('woodshop', 1); r.onupgradeneeded = () => r.result.createObjectStore('files'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); }),
+  async run(mode, f) { const db = await this.db(); return new Promise((ok, no) => { const t = db.transaction('files', mode), r = f(t.objectStore('files'));
+    t.oncomplete = () => { db.close(); ok(r?.result); }; t.onerror = t.onabort = () => { db.close(); no(t.error); }; }); },
+  get: () => FILEDB.run('readonly', s => s.get('last')),
+  put: x => FILEDB.run('readwrite', s => s.put(x, 'last')),
+  clear: () => FILEDB.run('readwrite', s => s.delete('last')),
+};
 async function openFile(file) {
   if (!file) return;
   status(`Reading ${file.name}…`);
   try {
-    const a = await work('import', {name: file.name, buf: await file.arrayBuffer()});
-    if (a.parts.length > 400) throw new Error(`${a.parts.length} parts: the limit is 400.`);
-    await setAssembly({name: a.name, parts: a.parts});
-    if (a.fused) { status('One solid body: export the parts as separate bodies.', true); setTimeout(() => status(''), 9000); }
+    const buf = await file.arrayBuffer();
+    await openBuf(file.name, buf);
+    FILEDB.put({name: file.name, buf}).catch(err => console.warn('Could not keep the file for the next visit:', err));
   } catch (err) { status('Could not open that file: ' + (err.message || err), true); console.error(err); }
+}
+async function openBuf(name, buf) {
+  const a = await work('import', {name, buf});
+  if (a.parts.length > 400) throw new Error(`${a.parts.length} parts: the limit is 400.`);
+  await setAssembly({name: a.name, parts: a.parts});
+}
+// on start: the last imported file, else the sample
+async function openLast() {
+  const last = await FILEDB.get().catch(() => null);
+  if (last?.buf) {
+    status(`Reading ${last.name}…`);
+    try { return await openBuf(last.name, last.buf); }
+    catch (err) { console.error(err); FILEDB.clear().catch(() => {}); }   // it no longer opens: forget it
+  }
+  await loadSample();
 }
 
 // ---------- placement ----------
@@ -96,12 +126,19 @@ function explodeT(i) {
 
 // ---------- drawing ----------
 let asmR, logR, dirty = true, colors = {early: [0,0,0], late: [0,0,0]};
+// parts have no colours of their own: selected parts are tinted in both views; in the log view the others get a
+// tint too, so every part stands out from the log's wood (neither hue is near the wood's orange-brown)
+// how strongly the selection colours show over the wood (the colours are the user's: COL.s, COL.u)
+const A_SEL = .4, L_SEL = .6, L_UNSEL = .55;
 const TINT = (h, a) => [parseInt(h.slice(1,3),16)/255, parseInt(h.slice(3,5),16)/255, parseInt(h.slice(5,7),16)/255, a];
 function asmItems() {
   const items = [];
-  ASM.parts.forEach((p, i) => { const P = placeOf(i); if (!P || (isolate && !isSel(i))) return; const T = explodeT(i);
+  ASM.parts.forEach((p, i) => { const P = placeOf(i); if (!P || (isolate && S.sel.length && !isSel(i))) return; const T = explodeT(i);
     const ex = UI.tab === 'export', L = inv4(m4(T, P));
-    items.push({i, M: T, log: L, tint: isSel(i) ? TINT(p.color, .22) : null, draw: () => asmR.drawPart(i)});
+    // no top finish: only the fuzzy faces show the figure (shown on the export tab); no fuzz either: none of it does
+    const plain = S.exp[i]?.finish === 'none' && (ex || !fuzzOn(S.exp[i])), tint = isSel(i) ? TINT(COL.s, A_SEL) : null;
+    items.push({i, M: T, log: L, plain, tint, draw: () => asmR.drawPart(i)});
+    if (ex && plain && asmR.hasOverlay('z'+i)) items.push({M: T, log: L, tint, over: true, draw: () => asmR.drawOverlay('z'+i)});
     // export tab: patterns, not colours (the parts have colours): joints stripes, excluded cross-hatch, fuzzy dots
     if (ex) for (const [key, pat] of [['j', 1], ['k', 2], ['z', 3]]) if (asmR.hasOverlay(key+i))
       items.push({M: T, log: L, tint: TINT('#140e0a', .88), pat, over: true, draw: () => asmR.drawOverlay(key+i)}); });
@@ -110,12 +147,12 @@ function asmItems() {
 function drawAsm() {
   const v = viewMat(asmR.canvas, S.cam, S.tgt, ASM.size*20);
   asmR.lastView = v;
-  asmR.render({...v, items: asmItems(), log: LOG, logVer, colors, cull: true});
+  asmR.render({...v, items: asmItems(), log: LOG, logVer, colors, cull: true, outline: true});
 }
 function logItems() {
   const LB = viewFromLog(S.k), items = [];
   if (S.boards) ASM.parts.forEach((p, i) => { const P = placeOf(i); if (!P) return;
-    items.push({i, M: m4(LB, inv4(P)), log: inv4(LB), tint: TINT(p.color, isSel(i) ? .5 : .2), draw: () => logR.drawPart(i)}); });
+    items.push({i, M: m4(LB, inv4(P)), log: inv4(LB), plain: S.exp[i]?.finish === 'none' && !fuzzOn(S.exp[i]), tint: isSel(i) ? TINT(COL.s, L_SEL) : TINT(COL.u, L_UNSEL), draw: () => logR.drawPart(i)}); });
   return {LB, items};
 }
 function drawLog() {
@@ -132,11 +169,11 @@ function drawLog() {
   }
   if (q.length) { const gl = logR.gl; gl.bindBuffer(gl.ARRAY_BUFFER, logR.quads.vb); gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Float32Array(q));
     items.push({M: I4, log: inv4(LB), cut: true, draw: () => { gl.bindVertexArray(logR.quads.vao); gl.drawArrays(gl.TRIANGLES, 0, q.length/3); }}); }
-  logR.render({...v, items, log: LOG, logVer, colors, cull: false, shell: S.bark ? LB : null});
+  logR.render({...v, items, log: LOG, logVer, colors, cull: false, outline: true, shell: S.bark ? LB : null});
 }
 function frame() {
   if (dirty && ASM && S.place.length) { dirty = false;
-    if (asmR.canvas.clientWidth) drawAsm(); if (logR.canvas.clientWidth) drawLog();
+    if (asmR.canvas.clientWidth) { drawAsm(); acube.draw(); } if (logR.canvas.clientWidth) { drawLog(); lcube.draw(); drawGizmo(); }
     if (chkDirty && performance.now() - chkAt > 120) panelsUI(); }
   requestAnimationFrame(frame);
 }
@@ -164,12 +201,14 @@ const SIZE = ['dia','Log diameter',80,600,1,'mm'];
 const CUTS = [['u','End cut'],['v','Edge cut'],['n','Face cut']];
 const unit = u => u === '×' ? '×' : u ? ' ' + u : '';
 const slider = ([k,l,a,b,s,u], v, pre) => `<div class="row"><label for="${pre}${k}">${l}</label><input type="range" id="${pre}${k}" min="${a}" max="${b}" step="${s}" value="${v}"><output id="${pre}${k}o" tabindex="0" title="Click to type a value">${v}${unit(u)}</output></div>`;
-$('pmove').innerHTML = MOVE.map(([k, l]) => slider([k, l, -100, 100, .5, 'mm'], 0, 'm_')).join('');
+const xyz = (pre, u, step) => MOVE.map(([k, l]) => `<label><b><i style="background:${GZ.AXC[k]}"></i>${l}</b><span data-u="${u}"><input type="number" id="${pre}${k}" step="${step}" inputmode="decimal"${pre === 'r_' ? ' placeholder="0"' : ''}></span></label>`).join('');
+$('pmove').innerHTML = xyz('m_', 'mm', .5); $('pturn').innerHTML = xyz('r_', '°', 15);
 $('logsize').innerHTML = slider(SIZE, 2*LOGR*SCALE, 'g_');
 $('procctl').innerHTML = PROC.map(g => slider(g, PDEF[g[0]], 'p_')).join('')
   + '<div class="split"><button class="btn" id="p_dice">New seed</button><button class="btn" id="p_reset">Reset log</button></div>';
-$('cuts').innerHTML = CUTS.map(([k,l]) => `<div class="row"><label for="c_${k}"><input type="checkbox" id="c_${k}on" aria-label="Show the ${l.toLowerCase()}" checked>${l}</label><input type="range" id="c_${k}" step=".5"><output id="c_${k}o" tabindex="0" title="Click to type a value"></output></div>`).join('')
-  + `<div class="row"><label for="c_boards"><input type="checkbox" id="c_boards" checked>Parts</label><label for="c_bark"><input type="checkbox" id="c_bark" checked>Bark outline</label><span></span></div>`;
+// the drawer: the three cuts stacked, and beside them what to show
+$('cuts').innerHTML = '<div class="cutrows">' + CUTS.map(([k,l]) => `<div class="row"><label for="c_${k}on"><input type="checkbox" id="c_${k}on" checked>${l}</label><input type="range" id="c_${k}" step=".5" aria-label="${l} position" data-off="Tick ${l} to move it"><output id="c_${k}o" tabindex="0" title="Click to type a value" data-off="Tick ${l} to set it"></output></div>`).join('')
+  + `</div><div class="cutshow"><label class="row" for="c_boards"><span><input type="checkbox" id="c_boards" checked>Parts</span></label><label class="row" for="c_bark"><span><input type="checkbox" id="c_bark" checked>Log</span></label></div>`;
 // what is wrong with the placement (cached until something changes)
 let CH = [], chkDirty = true, chkAt = 0;
 function checks() { if (chkDirty) { CH = check(ASM.parts, S.place, S.k, LOG); chkDirty = false; chkAt = performance.now(); } return CH; }
@@ -183,26 +222,28 @@ function partsUI() {
   if ($('plist').childElementCount !== ASM.parts.length) listParts();
   for (const l of LISTS) [...l.children].forEach((li, i) => { const on = isSel(i);
     li.classList.toggle('on', on); li.querySelector('input').checked = on; li.querySelector('.bad').hidden = !bad(C[i]); });
-  for (const b of document.querySelectorAll('.selall')) b.disabled = all;
-  const sb = selBox(), k = S.k, R = [LOGH*k + 60, LOGR*k + 60, LOGR*k + 60];
-  for (const [j] of MOVE) { const el = $('m_'+j); el.min = -Math.ceil(R[j]); el.max = Math.ceil(R[j]);
-    const v = SGN[j]*sb.c[j]; if (document.activeElement !== el) el.value = v; $('m_'+j+'o').textContent = fmt(v.toFixed(1)) + ' mm'; }
+  for (const b of document.querySelectorAll('.selall')) dis(b, all);
+  const none = !S.sel.length; for (const el of document.querySelectorAll('.psel')) { el.classList.toggle('off', none); dis(el, none); }
+  const sb = none ? null : selBox();
+  for (const [j] of MOVE) { const el = $('m_'+j); if (document.activeElement !== el) el.value = none ? '' : fmt((SGN[j]*sb.c[j]).toFixed(2)); }
+  if (none) gmode = null;   // selecting nothing puts the move / rotate tool away
+  $('gmode').hidden = none || !S.boards; gizmoUI();
   $('repack').classList.toggle('acc', stampOf() !== stamp);
 }
 // the part list, in the Parts and Export tabs: one selection
 const LISTS = [...document.querySelectorAll('.plist')];
 function listParts() {
-  for (const l of LISTS) l.innerHTML = ASM.parts.map((q, i) => `<li><input type="checkbox" data-p="${i}" aria-label="Select ${esc(q.name)} too"><button data-only="${i}"><i style="background:${q.color}"></i><b>${esc(q.name)}</b><span class="bad warn" hidden title="Outside the log or overlapping another part">⚠</span></button></li>`).join('');
+  for (const l of LISTS) l.innerHTML = ASM.parts.map((q, i) => `<li><input type="checkbox" data-p="${i}" aria-label="Select ${esc(q.name)} too"><button data-only="${i}"><b>${esc(q.name)}</b><span class="bad warn" hidden title="Outside the log or overlapping another part">⚠</span></button></li>`).join('');
 }
 function panelsUI() { if (ASM && S.place.length) { partsUI(); exportUI(); } }
 
 function update() {
   if (!ASM || !S.place.length) return;
-  $('how').value = S.how; $('g_dia').value = 2*LOGR*S.k; $('g_diao').textContent = fmt((2*LOGR*S.k).toFixed(0)) + ' mm';
+  for (const b of $('how').children) b.setAttribute('aria-pressed', b.dataset.how === S.how); $('g_dia').value = 2*LOGR*S.k; $('g_diao').textContent = fmt((2*LOGR*S.k).toFixed(0)) + ' mm';
   for (const [k,,,,,u] of PROC) { $('p_'+k).value = S.proc[k]; $('p_'+k+'o').textContent = fmt(S.proc[k]) + (u ? ' ' + u : ''); }
   $('explode').checked = S.explode;
   if (S.cut) { const rg = cutRange();
-    for (const [k] of CUTS) { const el = $('c_'+k); el.min = rg[k][0]; el.max = rg[k][1]; el.value = S.cut[k]; el.disabled = !S.cut.on[k];
+    for (const [k] of CUTS) { const el = $('c_'+k); el.min = rg[k][0]; el.max = rg[k][1]; el.value = S.cut[k]; dis(el, !S.cut.on[k]); dis($('c_'+k+'o'), !S.cut.on[k]);
       $('c_'+k+'on').checked = S.cut.on[k]; $('c_'+k+'o').textContent = fmt(S.cut[k]) + ' mm'; } }
   $('c_boards').checked = S.boards; $('c_bark').checked = S.bark;
   chkDirty = true; dirty = true; panelsUI(); refreshFuzz();
@@ -210,56 +251,61 @@ function update() {
 // ---------- events ----------
 $('g_dia').addEventListener('input', e => { S.k = +e.target.value/(2*LOGR); $('g_diao').textContent = fmt(e.target.value) + ' mm'; chkDirty = true; dirty = true; });
 $('g_dia').addEventListener('change', () => { update(); commit(); });
-// move: the sliders hold the selection's centre; dragging one shifts every selected part
-document.addEventListener('input', e => { const t = e.target; if (!t.id?.startsWith('m_') || !ASM) return; const j = +t.id.slice(2), d = SGN[j]*+t.value - selBox().c[j];
-  for (const i of S.sel) S.place[i].t[j] += d; $('m_'+j+'o').textContent = fmt((+t.value).toFixed(1)) + ' mm'; chkDirty = true; dirty = true; });
-document.addEventListener('change', e => { if (e.target.id?.startsWith('m_')) { update(); commit(); } });
-// turn: about the selection's centre, by the chosen step
-$('tp-parts').addEventListener('click', e => { const b = e.target.closest('[data-turn]'); if (!b || !ASM) return;
-  const [ax, sg] = b.dataset.turn.split(',').map(Number), R = axisRot(ax, sg*+$('tstep').value), c = selBox().c;
-  for (const i of S.sel) { const pl = S.place[i]; pl.Q = mul3(R, pl.Q); pl.t = app3(R, pl.t.map((x, j) => x - c[j])).map((x, j) => x + c[j]); }
-  update(); commit(); });
-$('tstep').addEventListener('change', e => { UI.tstep = e.target.value; LS.set(UIK, UI); });
+// move: the fields hold the selection's centre; changing one shifts every selected part
+const moveSel = (j, d) => { for (const i of S.sel) S.place[i].t[j] += d; chkDirty = true; dirty = true; };
+for (const [j] of MOVE) {
+  $('m_'+j).addEventListener('input', e => { const v = parseFloat(e.target.value); if (!ASM || !S.sel.length || !isFinite(v)) return; moveSel(j, SGN[j]*v - selBox().c[j]); });
+  $('m_'+j).addEventListener('change', () => { if (ASM) { update(); commit(); } }); }
+// rotate by: about the selection's centre; the field empties once it is done
+function turnSel(R, c, from) { S.sel.forEach((i, n) => { const pl = S.place[i], o = from ? from[n] : pl;
+  pl.Q = mul3(R, o.Q); pl.t = app3(R, o.t.map((x, j) => x - c[j])).map((x, j) => x + c[j]); }); chkDirty = true; dirty = true; }
+for (const [j] of MOVE) $('r_'+j).addEventListener('change', e => { const v = parseFloat(e.target.value); e.target.value = '';
+  if (!ASM || !S.sel.length || !isFinite(v) || !v) return; turnSel(axisRot(j, v), selBox().c); update(); commit(); });
 for (const [k] of CUTS) {
   $('c_'+k).addEventListener('input', e => { if (S.cut) { S.cut[k] = +e.target.value; $('c_'+k+'o').textContent = fmt(S.cut[k]) + ' mm'; dirty = true; } });
   $('c_'+k+'on').addEventListener('change', e => { if (S.cut) { S.cut.on[k] = e.target.checked; update(); } }); }
-function placeOpts() {   // just under the toolbar, which wraps on narrow panes
-  const t = document.querySelector('#logpane .tools'), top = t.offsetTop + t.offsetHeight + 6, p = $('lopts');
-  p.style.top = top + 'px'; p.style.maxHeight = `calc(100% - ${top + (p.parentElement.clientHeight > 500 ? 54 : 8)}px)`; }
-new ResizeObserver(placeOpts).observe($('logpane'));
-function showOpts(on) { placeOpts(); $('lopts').hidden = !on; $('lopt').setAttribute('aria-expanded', on); $('lopt').setAttribute('aria-pressed', on); UI.lopts = on; LS.set(UIK, UI); }
-$('lopt').addEventListener('click', () => showOpts($('lopts').hidden));
+// the view options: a drawer at the foot of the log view
+function showOpts(on) { $('ldrawer').classList.toggle('open', on); $('lopt').setAttribute('aria-expanded', on); UI.drawer = on; LS.set(UIK, UI); }
+$('lopt').addEventListener('click', () => showOpts(!UI.drawer));
 $('lopts').addEventListener('keydown', e => { if (e.key === 'Escape') { showOpts(false); $('lopt').focus(); } });
-$('c_boards').addEventListener('change', e => { S.boards = e.target.checked; dirty = true; });
+$('c_boards').addEventListener('change', e => { S.boards = e.target.checked; dirty = true; panelsUI(); });
 $('c_bark').addEventListener('change', e => { S.bark = e.target.checked; dirty = true; });
 for (const [k] of PROC) $('p_'+k).addEventListener('input', e => { S.proc[k] = +e.target.value; regen(); });
 $('p_dice').addEventListener('click', () => { S.proc.seed = 1 + Math.floor(Math.random()*999); regen(); });
 $('p_reset').addEventListener('click', () => { S.proc = {...PDEF}; regen(); });
 function regen() { LOG = genLog(S.proc); logVer++; for (const [k,,,,,u] of PROC) $('p_'+k+'o').textContent = fmt(S.proc[k]) + (u ? ' ' + u : ''); chkDirty = true; dirty = true; panelsUI(); }
-async function packNow() { $('repack').disabled = $('how').disabled = true; try { await repack(); fitLog(); commit(); update(); } finally { $('repack').disabled = $('how').disabled = false; } }
+// packing: picking a strategy only picks it; "Pack all parts" lays every part out again (lit when the strategy,
+// the log or its size changed since the last packing)
+const packCtl = on => { dis($('repack'), !on); for (const b of $('how').children) dis(b, !on); };
+async function packNow() { packCtl(false); try { await repack(); fitLog(); commit(); update(); } finally { packCtl(true); } }
 $('repack').addEventListener('click', packNow);
-$('how').addEventListener('change', e => { S.how = e.target.value; packNow(); });
-// select: a click picks one part; Shift, Ctrl or Cmd adds it to the selection or takes it out
+$('how').addEventListener('click', e => { const b = e.target.closest('[data-how]'); if (!b || !ASM) return; S.how = b.dataset.how; update(); commit(); });
+// select: a click picks one part; Shift, Ctrl or Cmd adds it to the selection or takes it out; a click on nothing
+// selects nothing (then the part controls are off)
 function select(i, add) {
-  if (i == null || !ASM.parts[i]) return;
-  if (add) { S.sel = isSel(i) ? (S.sel.length > 1 ? S.sel.filter(j => j !== i) : S.sel) : [...S.sel, i]; } else S.sel = [i];
+  if (!ASM) return;
+  if (i == null || !ASM.parts[i]) { if (add || !S.sel.length) return; S.sel = []; }
+  else if (add) S.sel = isSel(i) ? S.sel.filter(j => j !== i) : [...S.sel, i]; else S.sel = [i];
   dirty = true; panelsUI(); }
 // the list: a name selects just that part; its box adds it to the selection or takes it out
 for (const l of LISTS) {
   l.addEventListener('click', e => { const b = e.target.closest('[data-only]'); if (b) select(+b.dataset.only, e.shiftKey || e.ctrlKey || e.metaKey); });
   l.addEventListener('change', e => { const c = e.target.closest('[data-p]'); if (c) select(+c.dataset.p, true); }); }
-for (const b of document.querySelectorAll('.selall')) b.addEventListener('click', () => { S.sel = ASM.parts.map((_, i) => i); dirty = true; panelsUI(); });
+function selectAll() { if (!ASM) return; S.sel = ASM.parts.map((_, i) => i); dirty = true; panelsUI(); }
+for (const b of document.querySelectorAll('.selall')) b.addEventListener('click', selectAll);
 $('explode').addEventListener('change', e => { S.explode = e.target.checked; update(); });
 // isolate: only the selected parts, and the view turns about them
 $('isolate').addEventListener('change', e => { isolate = e.target.checked;
-  if (isolate) { const B = S.sel.map(i => ASM.parts[i].box), mn = [0,1,2].map(k => Math.min(...B.map(b => b.min[k]))), mx = [0,1,2].map(k => Math.max(...B.map(b => b.max[k])));
+  if (isolate && S.sel.length) { const B = S.sel.map(i => ASM.parts[i].box), mn = [0,1,2].map(k => Math.min(...B.map(b => b.min[k]))), mx = [0,1,2].map(k => Math.max(...B.map(b => b.max[k])));
     S.tgt = mn.map((x, k) => (x + mx[k])/2); S.cam.d = Math.max(ASM.size*.4, Math.max(...mx.map((x, k) => x - mn[k]))*2.1); }
   else { S.tgt = [...ASM.centre]; S.cam.d = ASM.size*2.1; }
   dirty = true; });
-const views = {'v-fr': {a: -1.1, e: .38}, 'v-bl': {a: 2.05, e: .38}, 'v-top': {a: -1.5708, e: 1.45}};
-for (const id in views) $(id).addEventListener('click', () => { Object.assign(S.cam, views[id]); S.tgt = [...ASM.centre]; dirty = true; });
-const lviews = {'l-34': {a: -2.2, e: .5}, 'l-end': {a: Math.PI, e: .001}, 'l-side': {a: -Math.PI/2, e: .001}, 'l-top': {a: -Math.PI/2, e: 1.5}};
-for (const id in lviews) $(id).addEventListener('click', () => { Object.assign(S.lcam, lviews[id]); S.ltgt = blockCentre(); dirty = true; });
+// views: a view cube on each (the assembly's world axes, the log's own), home, and the whole log
+const orbitBy = (C, dx, dy) => { C.a -= dx*.008; C.e = Math.min(1.5, Math.max(-1.5, C.e + dy*.008)); dirty = true; };
+const acube = makeCube($('acube'), ['Right', 'Left', 'Back', 'Front', 'Top', 'Bottom'], () => S.cam, d => tween(S.cam, d, () => dirty = true), (dx, dy) => orbitBy(S.cam, dx, dy));
+const lcube = makeCube($('lcube'), ['End', 'End', 'Side', 'Side', 'Top', 'Base'], () => S.lcam, d => tween(S.lcam, d, () => dirty = true), (dx, dy) => orbitBy(S.lcam, dx, dy));
+$('v-home').addEventListener('click', () => { if (!ASM) return; Object.assign(S.cam, {a: -1.1, e: .38}); S.tgt = [...ASM.centre]; dirty = true; });
+$('l-home').addEventListener('click', () => { if (!ASM) return; Object.assign(S.lcam, {a: -2.2, e: .5}); S.ltgt = blockCentre(); dirty = true; });
 $('l-all').addEventListener('click', () => { Object.assign(S.lcam, {a: -2.2, e: .45, d: 1500*S.k}); S.ltgt = [0, 0, 0]; S.bark = true; update(); });
 
 // open / drop
@@ -282,8 +328,65 @@ function pickAt(R, items, x, y) {
   return best;
 }
 
+// ---------- move / rotate handles in the log view (after PrusaSlicer's) ----------
+// M / R or the buttons pick the tool (again, or Esc, puts it away); drag an arrow to move the selection along that
+// axis (Shift: 10× finer), a ring to turn it (snaps on the spokes and on the scale; Esc while dragging cancels)
+let gmode = null;   // 'move', 'rot', or null: no handles until the user picks a tool; it stays picked across selections
+const gz = {hover: null, drag: null, L: null, G: null}, gcv = $('lgiz'), gctx = gcv.getContext('2d');
+function gizmoUI() { $('g-move').setAttribute('aria-pressed', gmode === 'move'); $('g-rot').setAttribute('aria-pressed', gmode === 'rot'); dirty = true; }
+function setMode(m) { gmode = gmode === m ? null : m; gz.hover = null; logR.canvas.style.cursor = ''; gizmoUI(); }
+$('g-move').addEventListener('click', () => setMode('move')); $('g-rot').addEventListener('click', () => setMode('rot'));
+const selGeom = () => { const b = selBox(); return {c: b.c, half: b.hi.map((x, j) => (x - b.lo[j])/2)}; };
+function drawGizmo() {
+  const dpr = Math.min(devicePixelRatio, 2), W = gcv.clientWidth, H = gcv.clientHeight;
+  if (gcv.width !== Math.round(W*dpr) || gcv.height !== Math.round(H*dpr)) { gcv.width = Math.round(W*dpr); gcv.height = Math.round(H*dpr); }
+  gctx.setTransform(dpr, 0, 0, dpr, 0, 0); gctx.clearRect(0, 0, W, H); gz.L = null;
+  if (!ASM || !S.sel.length || !S.boards || !gmode || !logR.lastView) return;
+  const d = gz.drag, G = gz.G = GZ.viewOf(logR.lastView, logR.canvas);
+  const L = gz.L = GZ.layout(G, gmode, d && gmode === 'rot' ? d.sel : selGeom());   // a turn keeps the ring it started with
+  GZ.draw(gctx, G, L, {hover: gz.hover, drag: d && {j: d.j, th0: d.th0, dth: d.deg*Math.PI/180}});
+  if (d?.text) GZ.label(gctx, G, d.x, d.y, d.text);
+}
+const rel = e => { const r = logR.canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+function grab(e) {   // pointerdown on the log view: true when a handle takes the drag
+  if (!gz.L || e.button !== 0) return false; const [x, y] = rel(e), h = GZ.hit(gz.L, x, y, e.pointerType === 'touch' ? 14 : 7); if (!h) return false;
+  const L = gz.L, from = S.sel.map(i => ({Q: [...S.place[i].Q], t: [...S.place[i].t]})), d = {id: e.pointerId, j: h.j, c: L.c, from, x, y, deg: 0};
+  if (gmode === 'move') { const t = GZ.axisParam(gz.G, L.c, h.j, x, y); if (t == null) return false; Object.assign(d, {last: t, tot: 0}); }
+  else { const a = GZ.ringAngle(gz.G, L.c, h.j, x, y), th0 = a ? a.th : GZ.ringNearest(L, h.j, x, y);
+    Object.assign(d, {sel: selGeom(), R: L.R, k: L.k, th0, last: th0, raw: 0, plane: !!a, tan: a ? null : GZ.ringTangent(gz.G, L.c, h.j, L.R, th0)}); }
+  gz.drag = d; gz.hover = null; dirty = true; return true;
+}
+function dragTo(e) {
+  const d = gz.drag, [x, y] = rel(e), G = gz.G;
+  if (gmode === 'move') { const t = GZ.axisParam(G, d.c, d.j, x, y); if (t == null) return;
+    d.tot += (t - d.last)*(e.shiftKey ? .1 : 1); d.last = t;
+    S.sel.forEach((i, n) => { const pl = S.place[i]; pl.t = [...d.from[n].t]; pl.t[d.j] += d.tot; }); chkDirty = true;
+    const v = SGN[d.j]*d.tot; d.text = `${MOVE[d.j][1]} ${v < 0 ? '−' : '+'}${Math.abs(v).toFixed(2)} mm`; }
+  else { if (d.plane) { const a = GZ.ringAngle(G, d.c, d.j, x, y); if (!a) return;
+      d.raw += ((a.th - d.last + 3*Math.PI) % (2*Math.PI)) - Math.PI; d.last = a.th; d.deg = GZ.snapTurn(d.raw, a.len, d.R, d.k); }
+    else { const T = d.tan, l2 = T[0]*T[0] + T[1]*T[1] || 1; d.raw += ((x - d.x)*T[0] + (y - d.y)*T[1])/l2; d.deg = d.raw*180/Math.PI; }
+    turnSel(axisRot(d.j, d.deg), d.c, d.from); d.text = `${fmt(d.deg.toFixed(1))}°`; }
+  d.x = x; d.y = y; dirty = true;
+}
+function drop(cancel) { const d = gz.drag; if (!d) return; gz.drag = null;
+  if (cancel) S.sel.forEach((i, n) => { S.place[i].Q = d.from[n].Q; S.place[i].t = d.from[n].t; });
+  update(); if (!cancel) commit(); }
+function hoverAt(e) { if (gz.drag || e.buttons) return; const h = gz.L && GZ.hit(gz.L, ...rel(e), e.pointerType === 'touch' ? 14 : 7);
+  if (h?.j !== gz.hover?.j) { gz.hover = h; dirty = true; logR.canvas.style.cursor = h ? 'pointer' : ''; } }
+{ const c = $('logv');
+  c.addEventListener('pointermove', e => gz.drag?.id === e.pointerId ? dragTo(e) : hoverAt(e));
+  c.addEventListener('pointerup', e => { if (gz.drag?.id === e.pointerId) drop(false); });
+  c.addEventListener('pointercancel', e => { if (gz.drag?.id === e.pointerId) drop(true); });
+  c.addEventListener('pointerleave', () => { if (gz.hover && !gz.drag) { gz.hover = null; dirty = true; c.style.cursor = ''; } }); }
+addEventListener('keydown', e => {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.('input, textarea, select, dialog, #lopts')) return;
+  const k = e.key.toLowerCase();
+  if (k === 'escape') { if (gz.drag) drop(true); else if (gmode) setMode(gmode); }
+  else if ((k === 'm' || k === 'r') && ASM && S.sel.length && S.boards && !gz.drag) setMode(k === 'm' ? 'move' : 'rot');
+});
+
 // ---------- orbit / pan / zoom ----------
-function orbit(c, cam, tgt, lim, onClick) {
+function orbit(c, cam, tgt, lim, onClick, grab) {
   const pts = new Map(); let pinch = 0, mid = null, panning = false, moved = 0;
   const pan = (dx, dy) => { const C = cam(), T = tgt(), k = 2*C.d*Math.tan(.25)/c.clientHeight;
     const f = [-Math.cos(C.e)*Math.cos(C.a), -Math.cos(C.e)*Math.sin(C.a), -Math.sin(C.e)];
@@ -291,6 +394,7 @@ function orbit(c, cam, tgt, lim, onClick) {
     const u = [r[1]*f[2]-r[2]*f[1], r[2]*f[0]-r[0]*f[2], r[0]*f[1]-r[1]*f[0]];
     for (let i = 0; i < 3; i++) T[i] += (-r[i]*dx + u[i]*dy)*k; };
   c.addEventListener('pointerdown', e => { if (e.button === 1) e.preventDefault(); c.setPointerCapture(e.pointerId);
+    if (!pts.size && grab?.(e)) return;   // a handle took it
     pts.set(e.pointerId, [e.clientX, e.clientY]); panning = e.button === 1 || e.shiftKey; mid = null; pinch = 0; moved = 0; });
   c.addEventListener('pointermove', e => { if (!pts.has(e.pointerId)) return; const [x, y] = pts.get(e.pointerId), C = cam();
     moved += Math.abs(e.clientX - x) + Math.abs(e.clientY - y);
@@ -318,21 +422,31 @@ for (const t of TABS) {
     if (d) { e.preventDefault(); showTab(TABS[(i + d + TABS.length) % TABS.length].id.slice(4), true); } }); }
 function showView(v) { $('views').dataset.view = v; for (const b of $('viewsw').children) b.setAttribute('aria-pressed', b.dataset.v === v); UI.view = v; LS.set(UIK, UI); dirty = true; }
 for (const b of $('viewsw').children) b.addEventListener('click', () => showView(b.dataset.v));
-if (UI.tstep) $('tstep').value = UI.tstep;
-showTab(TABS.some(t => t.id === 'tab-' + UI.tab) ? UI.tab : 'parts'); showOpts(!!UI.lopts); showView(['asm', 'both', 'log'].includes(UI.view) ? UI.view : 'both');
+showTab(TABS.some(t => t.id === 'tab-' + UI.tab) ? UI.tab : 'parts'); showOpts(UI.drawer ?? !matchMedia('(max-width:820px)').matches); gizmoUI(); showView(['asm', 'both', 'log'].includes(UI.view) ? UI.view : 'both');
 
-// ---------- band colours: click a swatch in the key ----------
-const COLDEF = {e: '#9a5a28', l: '#e6bd82'}, CK = 'woodshop.colors.v1';
+// ---------- colours: the palette button in either view opens them ----------
+// e / l: earlywood / latewood bands, o: outside the log, s: selected parts, u: parts not selected (log view)
+const COLDEF = {e: '#b5835a', l: '#986a44', o: '#7d7d7d', s: '#8ff0a4', u: '#62a0ea'}, CK = 'woodshop.colors.v1', HEX = /^#[0-9a-f]{6}$/i;
 const hexrgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i+2), 16)/255);
-let COL = {...COLDEF}; { const c = LS.get(CK, LS.get('kumikoTuner.colors.v1', null)); if (c && /^#[0-9a-f]{6}$/i.test(c.e) && /^#[0-9a-f]{6}$/i.test(c.l)) COL = c; }
+let COL = {...COLDEF}; { const c = LS.get(CK, LS.get('kumikoTuner.colors.v1', null)) || {}; for (const k in COLDEF) if (HEX.test(c[k])) COL[k] = c[k]; }
 function setColours(c, keep = true) {
-  COL = {...c}; colors = {early: hexrgb(COL.e), late: hexrgb(COL.l)};
-  $('col_e').value = COL.e; $('col_l').value = COL.l; $('sw_e').style.background = COL.e; $('sw_l').style.background = COL.l;
-  $('col_reset').hidden = COL.e === COLDEF.e && COL.l === COLDEF.l; if (keep) LS.set(CK, COL); dirty = true;
+  COL = {...c}; colors = {early: hexrgb(COL.e), late: hexrgb(COL.l), out: hexrgb(COL.o)};
+  for (const k in COLDEF) $('col_'+k).value = COL[k];
+  for (const k of 'elo') $('sw_'+k).style.background = COL[k];
+  dis($('col_reset'), Object.keys(COLDEF).every(k => COL[k] === COLDEF[k])); if (keep) LS.set(CK, COL); dirty = true;
 }
-for (const k of ['e', 'l']) $('col_'+k).addEventListener('input', e => setColours({...COL, [k]: e.target.value}));
+for (const k in COLDEF) $('col_'+k).addEventListener('input', e => setColours({...COL, [k]: e.target.value}));
 $('col_reset').addEventListener('click', () => setColours(COLDEF));
 setColours(COL, false);
+// the popover sits in the view whose button opened it
+const pop = $('colpop'); let popBtn = null;
+function showPop(b) { if (popBtn) popBtn.setAttribute('aria-expanded', false);
+  if (!b || b === popBtn) { pop.hidden = true; const was = popBtn; popBtn = null; if (b) b.focus(); return was; }
+  b.closest('.pane').append(pop); pop.hidden = false; popBtn = b; b.setAttribute('aria-expanded', true); pop.querySelector('input').focus(); }
+for (const b of document.querySelectorAll('.palb')) b.addEventListener('click', () => showPop(b));
+$('colclose').addEventListener('click', () => showPop(popBtn));
+pop.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); showPop(popBtn); } });
+document.addEventListener('pointerdown', e => { if (popBtn && !e.target.closest('#colpop, .palb')) showPop(null); });
 
 // ---------- menu and dialogs ----------
 const menu = $('menu'), menub = $('menub');
@@ -359,7 +473,7 @@ for (const d of document.querySelectorAll('dialog')) {
 
 // ---------- slider drags: Shift fine-tunes (10x slower) ----------
 document.addEventListener('mousedown', e => {
-  const r = e.target; if (e.button !== 0 || !r.matches?.('.row input[type=range]') || r.disabled) return;
+  const r = e.target; if (e.button !== 0 || !r.matches?.('.row input[type=range]') || r.matches(':disabled')) return;
   e.preventDefault(); r.focus();
   const min = +r.min, max = +r.max, st = r.step, box = r.getBoundingClientRect(), track = Math.max(box.width - 16, 1);
   let v = +r.value, lx = e.clientX;
@@ -374,7 +488,7 @@ document.addEventListener('mousedown', e => {
 });
 // type a value: click the number beside a slider
 function editValue(out) {
-  const r = $(out.id.slice(0, -1)); if (!r || r.disabled || out.hidden) return;
+  const r = $(out.id.slice(0, -1)); if (!r || r.matches(':disabled') || out.hidden) return;
   const box = document.createElement('input'); box.type = 'number'; box.className = 'num'; box.step = 'any';
   box.value = +(+r.value).toFixed(3); box.setAttribute('aria-label', (r.labels?.[0]?.textContent || 'Value').trim() + ` (${r.min} to ${r.max})`);
   out.hidden = true; out.after(box); box.focus(); box.select();
@@ -390,13 +504,20 @@ document.addEventListener('keydown', e => { const o = e.target.closest?.('.row o
 
 // ---------- export: top finish, fuzzy skin, excluded faces, the 3MF ----------
 const FUZZ = [['fuzz','Thickness',0,.5,.01,'mm'],['pdist','Point distance',.2,2,.05,'mm']];
+$('slicer').innerHTML = Object.entries(SLICERS).map(([k, l]) => `<option value="${k}">${l}</option>`).join('');
+$('slicer').value = SLICERS[UI.slicer] ? UI.slicer : 'prusa';
+$('slicer').addEventListener('change', e => { UI.slicer = e.target.value; LS.set(UIK, UI); });
 $('finish').innerHTML = '<option value="" hidden>Mixed</option>' + Object.entries(FINISHES).map(([k, [l]]) => `<option value="${k}">${l}</option>`).join('');
 $('fuzzctl').innerHTML = FUZZ.map(g => slider(g, EXPORT_DEF[g[0]], 'e_')).join('');
 $('faces').innerHTML = '<option value="" hidden>Mixed</option>' + Object.entries(FACES).map(([k, l]) => `<option value="${k}">${l}</option>`).join('');
 // the controls show the selected parts' settings ("Mixed" / "mixed" where they differ); changing one sets it on all of them
 function exportUI() {
-  if (!ASM || !S.exp.length) return; const X = S.sel.map(i => S.exp[i]), same = k => X.every(x => x[k] === X[0][k]);
+  if (!ASM || !S.exp.length) return;
+  if (!S.sel.length) { $('finish').selectedIndex = $('faces').selectedIndex = -1; $('fuzzctl').classList.remove('off');
+    for (const [k] of FUZZ) $('e_'+k+'o').textContent = '–'; return; }
+  const X = S.sel.map(i => S.exp[i]), same = k => X.every(x => x[k] === X[0][k]);
   $('finish').value = same('finish') ? X[0].finish : ''; $('faces').value = same('faces') ? X[0].faces : '';
+  const off = X.every(x => x.faces === 'none'); $('fuzzctl').classList.toggle('off', off); dis($('fuzzctl'), off);
   for (const [k,,,,,u] of FUZZ) { const el = $('e_'+k); if (document.activeElement !== el) el.value = X[0][k];
     $('e_'+k+'o').textContent = same(k) ? fmt(X[0][k]) + unit(u) : 'mixed'; }
 }
@@ -450,18 +571,18 @@ function keepUI() { if (!ASM) return;
   ASM.parts.forEach((p, i) => { const ts = S.keep[i]; if (!ts?.length) return asmR.setOverlay('k'+i, null);
     const f = new Uint32Array(3*ts.length); ts.forEach((t, j) => f.set(p.f.subarray(3*t, 3*t+3), 3*j)); asmR.setOverlay('k'+i, {v: p.v, f}); });
   const n = Object.keys(S.keep).length; $('kcount').textContent = n ? `on ${n} part${n > 1 ? 's' : ''}` : 'none';
-  $('kclear').disabled = !n; dirty = true; }
+  dis($('kclear'), !n); dirty = true; }
 $('export').addEventListener('click', async () => {
-  const b = $('export'); b.disabled = true;
+  const b = $('export'); dis(b, true);
   try {
     status('Building the export…');
-    const r = await work('export', {place: S.place, k: S.k, proc: S.proc, keep: S.keep, opts: S.exp}, (i, n) => status(`Building part ${i+1} of ${n}…`));
+    const r = await work('export', {place: S.place, k: S.k, proc: S.proc, keep: S.keep, opts: S.exp, slicer: $('slicer').value}, (i, n) => status(`Building part ${i+1} of ${n}…`));
     const url = URL.createObjectURL(new Blob([r.buf], {type: 'model/3mf'})), a = document.createElement('a');
     a.href = url; a.download = `${ASM.name} (woodshop).3mf`; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
     if (r.notes.length) { status(`Exported. No recess on ${r.notes.join(', ')}: the fuzz may stand proud there.`, true); setTimeout(() => status(''), 9000); }
     else status('');
   } catch (err) { status('Export failed: ' + (err.message || err), true); console.error(err); }
-  finally { b.disabled = false; }
+  finally { dis(b, false); }
 });
 
 // ---------- history (this session) and saved layouts (this browser, per assembly) ----------
@@ -469,8 +590,9 @@ let curName = '';   // the saved layout this one came from (or was last saved as
 const SK = 'woodshop.saved.v3', LASTK = 'woodshop.last.v3', HMAX = 100;
 let H = {list: [], idx: -1};
 const snap = () => JSON.parse(JSON.stringify({place: S.place, keep: S.keep, exp: S.exp, k: S.k, how: S.how, proc: S.proc, stamp}));
-function restore(st) { const c = JSON.parse(JSON.stringify(st)); S.place = c.place; S.keep = c.keep || {}; S.exp = c.place.map((_, i) => ({...EXPORT_DEF, ...c.exp?.[i]})); S.k = c.k; S.how = c.how || 'balanced'; S.proc = {...PDEF, ...c.proc}; stamp = c.stamp;
-  S.sel = S.sel.filter(i => i < S.place.length); if (!S.sel.length) S.sel = [0];
+// older saves may hold 'balanced' or 'compact': both are now stacked
+function restore(st) { const c = JSON.parse(JSON.stringify(st)); S.place = c.place; S.keep = c.keep || {}; S.exp = c.place.map((_, i) => ({...EXPORT_DEF, ...c.exp?.[i]})); S.k = c.k; S.how = c.how === 'flat' ? 'flat' : 'stacked'; S.proc = {...PDEF, ...c.proc}; stamp = c.stamp;
+  S.sel = S.sel.filter(i => i < S.place.length);
   LOG = genLog(S.proc); logVer++; chkDirty = true; keepUI(); }
 function commit() {
   const st = snap(), js = JSON.stringify(st); if (H.list[H.idx] && JSON.stringify(H.list[H.idx]) === js) return;
@@ -478,11 +600,12 @@ function commit() {
   LS.set(LASTK, {asm: ASM.key, state: st}); histUI(); refreshFuzz();
 }
 function step(d) { const i = H.idx + d; if (i < 0 || i >= H.list.length) return; H.idx = i; restore(H.list[i]); LS.set(LASTK, {asm: ASM.key, state: H.list[i]}); histUI(); update(); }
-function histUI() { $('undo').disabled = H.idx <= 0; $('redo').disabled = H.idx >= H.list.length - 1; }
+function histUI() { dis($('undo'), H.idx <= 0); dis($('redo'), H.idx >= H.list.length - 1); }
 $('undo').addEventListener('click', () => step(-1)); $('redo').addEventListener('click', () => step(1));
 addEventListener('keydown', e => {
   if (!(e.ctrlKey || e.metaKey) || e.altKey || e.target.matches?.('input[type=text], input[type=number], textarea')) return;
   const k = e.key.toLowerCase(); if (k === 'z') { e.preventDefault(); step(e.shiftKey ? 1 : -1); } else if (k === 'y') { e.preventDefault(); step(1); }
+  else if (k === 'a' && !e.shiftKey && !document.querySelector('dialog[open]')) { e.preventDefault(); selectAll(); }   // Ctrl / Cmd+A: every part
 });
 const savedAll = () => LS.get(SK, []), savedList = () => savedAll().filter(x => x.asm === ASM?.key);
 let armed = null;
@@ -508,9 +631,9 @@ $('saved').addEventListener('click', e => {
 try {
   asmR = makeRenderer($('gl')); logR = makeRenderer($('logv'));
   const mod = e => e.shiftKey || e.ctrlKey || e.metaKey;
-  orbit($('gl'), () => S.cam, () => S.tgt ||= [...(ASM?.centre || [0,0,0])], () => [ASM ? ASM.size*.4 : 20, ASM ? ASM.size*10 : 3000], (x, y, e) => { const h = pickAt(asmR, asmItems(), x, y); if (marking && h) toggleKeep(h.i, h.t); else select(h?.i, mod(e)); });
-  orbit($('logv'), () => S.lcam, () => S.ltgt ||= blockCentre(), () => [40, 4000], (x, y, e) => { if (S.boards) select(pickAt(logR, logItems().items, x, y)?.i, mod(e)); });
+  orbit($('gl'), () => S.cam, () => S.tgt ||= [...(ASM?.centre || [0,0,0])], () => [ASM ? ASM.size*.4 : 20, ASM ? ASM.size*10 : 3000], (x, y, e) => { const h = pickAt(asmR, asmItems(), x, y); if (marking) { if (h) toggleKeep(h.i, h.t); } else select(h?.i, mod(e)); });
+  orbit($('logv'), () => S.lcam, () => S.ltgt ||= blockCentre(), () => [40, 4000], (x, y, e) => { if (S.boards) select(pickAt(logR, logItems().items, x, y)?.i, mod(e)); }, grab);
   LOG = genLog(S.proc); requestAnimationFrame(frame);
-  window.woodshop = {state: () => S, asm: () => ASM, checks: () => checks(), repack: () => repack().then(() => { commit(); update(); })};
-  await loadSample();
+  window.woodshop = {state: () => S, asm: () => ASM, gizmo: () => ({mode: gmode, L: gz.L}), checks: () => checks(), repack: () => repack().then(() => { commit(); update(); })};
+  await openLast();
 } catch (err) { status('Could not start: ' + (err.message || err), true); console.error(err); }

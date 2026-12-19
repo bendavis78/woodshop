@@ -117,7 +117,12 @@ x_log_mm = Q·(x_world − c) + t, c being the centre of the part's box (`layout
    filament and print presets. Object: `fill_angle` 45, no ironing. Earlywood skins: `fill_angle` 135 and the top
    finish's `top_fill_pattern` (finish "none": no earlywood skins, so no ring pattern); free sides add `fuzzy_skin` external, thickness and point distance. Parts sit in
    rows on the bed; the user arranges them. Checked with the PrusaSlicer 3 CLI (it loads and slices; the fuzz,
-   the recess and the crossed top lines show in the G-code). Orca/Bambu later.
+   the recess and the crossed top lines show in the G-code). The **Slicer** menu also offers OrcaSlicer
+   (`orcaProject`): the same volumes in Orca's layout (`3D/Objects/object_N.model` + `Metadata/model_settings.config`,
+   no `project_settings.config`), with `solid_infill_direction` for `fill_angle`, `top_surface_pattern`,
+   `fuzzy_skin_point_distance` and `ironing_type`. Checked with OrcaSlicer 2.5.3's CLI: every part and setting
+   survives a round trip, and in the G-code the fuzz, the Hilbert tops and the 135° lines show (against a control
+   with the settings stripped). Bambu Studio: untested.
 
 ## Packing
 
@@ -125,20 +130,18 @@ The packer makes no aesthetic choices: it puts the parts close together, apart, 
 block the user picks. Each part is packed as its box, biggest first (also longest first, and largest face first),
 touching an earlier box face to face, 1 mm apart, never overlapping, and inside the log if anywhere is (checked
 against the real field: corners, edge and face middles 1.5 mm inside the bark). Where it goes depends on the
-strategy (the picker beside "Pack again"; picking one packs straight away):
+strategy (the **Auto-pack** switch; **Pack all parts** packs with it):
 
-- **Balanced** (default): the packed block's longest side as short as it can be, then its middle side, then its
-  shortest; then least volume. Thin panels stack.
-- **Compact:** least volume. On a big log thin panels lie side by side in one layer, because the 1 mm gap between
-  stacked panels costs more than it saves.
+- **Stacked** (default): the parts close together, as if cut from neighbouring wood: the packed block's longest side
+  as short as it can be, then its middle side, then its shortest; then least volume. Thin panels stack.
 - **Flat:** every part lying flat (thinnest side up), all in one layer, then least volume.
 
 Ties go to the spot nearest the middle of the log. Each order is run with the first part laid each way, and the
 best block wins. The block is then turned as a whole, like a board: longest side along the log, thinnest up,
 centred, if that keeps as many parts in the log.
 
-Kumiko box (2026-12-19), 200 mm log: balanced and compact both give a 156 × 61 × 24 mm stack (68 % full, ~25 ms);
-on a 320 mm log compact lies flat (218 × 215 × 4); flat needs a log over 200 mm. 40 small blocks, balanced: 61 %
+Kumiko box (2026-12-19), 200 mm log: stacked gives a 156 × 61 × 24 mm stack (68 % full, ~25 ms);
+on a 320 mm log flat gives 218 × 215 × 4; flat needs a log over 200 mm. 40 small blocks, stacked: 61 %
 full, 1 s.
 
 `check()` reports what is wrong with any placement: how far a part sticks out of the log (its mesh against the
@@ -170,15 +173,21 @@ click a part in either to select it; Shift, Ctrl or Cmd-click adds or removes it
 then the ring generator), **Parts**
 (the part list: a name selects that part alone, its checkbox adds or removes it, "Select all"; ⚠ marks a part outside the log or
 overlapping another; **Move**: along / across / depth (from the log's centre, positive going down)
-sliders for the selection's centre; **Turn**: a step (90° to 1°) and two buttons per axis, about the selection's
-centre; the packing strategy and **Pack again**), **Export** (the same part list and selection; then, for the
+number fields for the selection's centre; **Rotate by**: a number field per axis (degrees, about the selection's
+centre; it empties once applied); **Auto-pack**: the strategy (Stacked / Flat, explained in
+tooltips) and **Pack all parts**, lit when the strategy, log or size changed since the last packing), **Export** (the same part list and selection; then, for the
 selected parts, top finish: crossed lines / Hilbert curve / concentric / none, and fuzzy skin thickness and point
 distance and **Faces** (outside edges / all free sides), shown as "mixed" where they differ; excluded faces: **Mark by clicking**
 (a switch) then click faces in the assembly view, **Clear all**; **Export 3MF**). On the Export tab the assembly view
 marks joints with stripes, excluded faces with cross-hatching and the faces that will get fuzz with dots: patterns
 in near-black, not colours, so they never read as part colours. The assembly view's **Explode** and **Isolate**
-(only the selected parts, the view centred on them: for faces hidden inside the assembly) are switches. The log view's own options (section cuts,
-parts, bark) are in a **View** panel in that pane, collapsed by default and remembered.
+(only the selected parts, the view centred on them: for faces hidden inside the assembly) are switches. Each view has a **view cube** (top right; click a face, edge or corner to look from there, drag it to orbit), a
+**Colours** palette button and a **Home** button; the log view adds **Whole log**. With a part selected, the log view shows **Move** / **Rotate** tool
+buttons (top left; keys M / R, again or Esc puts the tool away; no tool is picked at first; a picked one stays
+picked while the selection changes, and is put away when nothing is selected) and PrusaSlicer-style handles: arrows along the
+log's axes (Shift: 10× finer), rings about them that snap to 45° on the inner spokes and 5° on the outer scale
+(Esc while dragging cancels; each drag is one undo step). The log view's own options (the three section cuts stacked, Parts and Log
+beside them; Log is the bark outline) are in a **View** drawer at its foot: open by default on wide screens, closed on phones, and remembered.
 The first screen is the kumiko box as a demo (not reachable again from the menu); dropping a file anywhere opens it. The last layout of an assembly is
 restored when the same file is opened again (keyed by name and every part's box).
 
@@ -238,3 +247,44 @@ restored when the same file is opened again (keyed by name and every part's box)
   was a toggle). Export overlays are patterns, not colours. Fuzzy skin goes on outside edges by default (per part,
   "Faces"), so carved patterns, slots and holes need no clicking; excluded faces remain for exceptions; "Isolate"
   makes hidden faces reachable.
+- 2026-12-19: a part can be left untreated: top finish "None" plus fuzzy skin "None" (which greys out thickness and
+  point distance) exports it with no modifiers. The preview shows untreated surfaces in a plain material colour: a part
+  with neither has no figure anywhere; with no top finish, only its fuzzy faces show the figure (on the Export tab).
+- 2026-12-19: the part list fills the panel's free height and scrolls inside it, so the controls below stay in view
+  with many parts. The kumiko sample stays at 6 parts (changing an assembly's parts hides its saved layouts);
+  `research/add_wedges.py` can add the 8 wedges for a test.
+- 2026-12-19: a click on empty space (either view) selects nothing; with nothing selected the per-part controls (Move,
+  Turn, Top finish, Fuzzy skin) are greyed out and inert. Excluded faces and packing are not per part and stay on.
+- 2026-12-19: moving and turning parts happens in the log view with handles after PrusaSlicer's (the user's
+  slicer): a Move / Rotate tool, chosen with buttons that show only while something is selected, or M / R. The
+  handles are drawn on a 2D canvas over the WebGL view (crisp at any size, simple to hit-test). The axis sliders
+  and turn-step buttons became number fields for exact values. The fixed-view buttons (Front / Back / Top, 3/4 /
+  End / Side / Top) became a view cube per view plus icon buttons; the log view's options moved to a drawer.
+- 2026-12-19: picking a packing strategy no longer packs straight away: it only picks it, and **Pack all parts**
+  (lit when out of date) lays every part out again. Packing replaces every placement, so it is one deliberate
+  action, never a side effect of a picker (it is still undoable).
+- 2026-12-19: parts no longer have colours of their own (the part list has no swatches). The selection is tinted
+  (by default) light green in both views; in the log view the other parts are tinted blue, so every part stands out from the log's
+  wood. In the assembly view unselected parts show only their wood.
+- 2026-12-19: the user picks every display colour in one **Colours** popover, opened from a palette button in either
+  view: earlywood, latewood, outside the log, selected parts, parts not selected (log view); **Reset colours**.
+  Kept in this browser. The assembly view's legend shows the colours but no longer edits them. Defaults (the user's picks):
+  earlywood #b5835a, latewood #986a44, outside #7d7d7d, selected light green #8ff0a4, not selected blue #62a0ea;
+  the tint strengths are fixed.
+- 2026-12-19: the log view outlines each part so neighbouring parts read apart: a pass renders part ids, and a screen
+  pass darkens pixels whose neighbours hold another id (another part, the log's cut faces or the background). Only
+  edges between parts are drawn, never a part's own notches or creases. Thin and dark at 60%; in both views.
+- 2026-12-19: two packing strategies, not three: **Stacked** (was balanced) and **Flat**. Compact (least volume) had
+  no goal of its own: on a small log it matched balanced, on a big one flat. Older saves holding balanced or compact
+  load as stacked.
+- 2026-12-19: export for OrcaSlicer too, picked in a **Slicer** menu above Export (kept in this browser). Same geometry
+  and settings, renamed to Orca's names. Orca's top surfaces follow `solid_infill_direction`, so that carries the
+  grain angle. Labelled "OrcaSlicer" only until Bambu Studio is tested.
+- 2026-12-19: a control that is off says, in its tooltip, how to turn it on ("Select one or more parts to move or
+  rotate them", "Nothing to undo", "Tick End cut to move it"…). The per-part sections are disabled fieldsets, not
+  inert, so hovering them still shows the tooltip.
+- 2026-12-19: a reload reopens the last imported file (kept in this browser's IndexedDB; meshes are too big for
+  localStorage) with its last layout, not the sample. A file that no longer opens is forgotten and the sample loads.
+  Importing a single object no longer warns ("one solid body"): one part is a valid assembly.
+- 2026-12-19: a body wound inside out (negative signed volume, as in some STL exports) is turned right side out on
+  import. The assembly view culls back faces, so such a part showed its inside; the export's booleans need it too.

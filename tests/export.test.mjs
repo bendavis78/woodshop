@@ -57,6 +57,16 @@ test('excluded faces get no fuzz', async () => {
   assert.ok(!b.recessed);
 });
 
+test('fuzzy skin "none": no edge modifier, no recess; with finish "none" too, no modifiers at all', async () => {
+  const MF = await loadManifold(), parts = [named('slab', box([0,0,0], [80,40,6]))]; analyse(parts);
+  const pl = pack(parts, k, L)[0];
+  const b = buildPart(parts, 0, pl, k, L, [], {...EXPORT_DEF, faces: 'none'}, MF);
+  assert.deepEqual(b.mods.map(m => m.name), ['grain top', 'grain']);
+  assert.ok(!b.recessed);
+  assert.deepEqual(buildPart(parts, 0, pl, k, L, [], {...EXPORT_DEF, faces: 'none', finish: 'none'}, MF).mods, []);
+  assert.equal(fuzzFaces(parts, [pl], {}, [{faces: 'none'}])[0].length, 0);
+});
+
 test('kumiko box: a PrusaSlicer 3 project with the settings on each volume', async () => {
   const parts = kumiko(); analyse(parts);
   const place = pack(parts, k, L), t0 = performance.now();
@@ -74,6 +84,28 @@ test('kumiko box: a PrusaSlicer 3 project with the settings on each volume', asy
     const lid = o === j.objects[4];   // the lid has no top finish: fuzz only, and no grain skins
     assert.deepEqual(edge.volume_settings, {...(lid ? {} : {fill_angle: 135, top_fill_pattern: 'hilbertcurve'}), fuzzy_skin: 'external', fuzzy_skin_thickness: .22, fuzzy_skin_point_dist: .8});
     if (lid) assert.equal(o.volumes.length, 2);
+  }
+});
+
+test('kumiko box: an OrcaSlicer project, the same volumes with Orca\'s setting names', async () => {
+  const parts = kumiko(); analyse(parts);
+  const place = pack(parts, k, L);
+  const {files} = await exportProject(parts, place, k, PDEF, {}, parts.map((_, i) => ({...EXPORT_DEF, finish: i === 4 ? 'none' : 'hilbert'})), null, 'orca');
+  const cfg = new TextDecoder().decode(files['Metadata/model_settings.config']);
+  assert.equal(files['Metadata/project_settings.config'], undefined, 'no presets: the slicer keeps the user\'s');
+  const objs = cfg.split('<object id=').slice(1);
+  assert.equal(objs.length, 6);
+  for (const [n, o] of objs.entries()) {
+    assert.ok(files[`3D/Objects/object_${n + 1}.model`], 'each object\'s meshes in their own file');
+    assert.match(o, /key="solid_infill_direction" value="45"/);
+    assert.match(o, /key="ironing_type" value="no ironing"/);
+    assert.equal((o.match(/subtype="normal_part"/g) || []).length, 1);
+    const edge = o.split('<part ').find(p => p.includes('key="fuzzy_skin"'));
+    assert.ok(edge, 'every kumiko part has free sides');
+    assert.match(edge, /key="fuzzy_skin" value="external"/);
+    assert.match(edge, /key="fuzzy_skin_point_distance" value="0.8"/);
+    assert.equal(edge.includes('top_surface_pattern'), n !== 4, 'the lid has no top finish');
+    assert.ok(!/fill_angle|top_fill_pattern|fuzzy_skin_point_dist"/.test(o), 'no PrusaSlicer names left');
   }
 });
 

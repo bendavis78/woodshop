@@ -1,5 +1,5 @@
 // Export: each part in its print pose (the log's up is the print's up) with thin modifier skins on its earlywood,
-// fuzzy skin on the earlywood of its free sides (sunk by the fuzz thickness), written as a PrusaSlicer 3 project.
+// fuzzy skin on the earlywood of its free sides (sunk by the fuzz thickness), written as a PrusaSlicer 3 or an OrcaSlicer project.
 //
 // Everything works on the part's surface: the mesh is refined (long edges, edges where the rings bend, edges that
 // cross a contact boundary), each triangle is cut along the band boundaries (exact isolines of the same field the
@@ -14,7 +14,9 @@ import {viewFromWorld} from './layout.js';
 export const EXPORT_DEF = {finish: 'lines', fuzz: .22, pdist: .8, faces: 'outside'};
 // which free sides get fuzzy skin. outside: a side is an outside edge when, looking straight out from it (level, in the
 // print pose), nothing of its own part is in the way; walls facing another wall (grooves, slots, holes) stay smooth.
-export const FACES = {outside: 'Outside edges', all: 'All free sides'};
+export const FACES = {outside: 'Outside edges', all: 'All free sides', none: 'None'};
+// does this part get fuzzy skin at all?
+export const fuzzOn = o => o.faces !== 'none' && o.fuzz > 0;
 // what the top surfaces of the earlywood get (latewood keeps the object's 45° lines)
 export const FINISHES = {lines: ['Crossed lines', {}], hilbert: ['Hilbert curve', {top_fill_pattern: 'hilbertcurve'}],
   concentric: ['Concentric', {top_fill_pattern: 'concentric'}], none: ['None', null]};   // none: no ring pattern
@@ -130,7 +132,7 @@ export function contactMeshes(parts) {
 // the triangles that will get fuzzy skin (on their earlywood), over the same meshes as contactMeshes: [f]
 export function fuzzFaces(parts, place, keep, exp) {
   return parts.map((p, i) => {
-    const o = {...EXPORT_DEF, ...exp?.[i]}; if (!(o.fuzz > 0)) return new Uint32Array(0);
+    const o = {...EXPORT_DEF, ...exp?.[i]}; if (!fuzzOn(o)) return new Uint32Array(0);
     const {S, F, own, joint} = prep(parts, i), M = viewFromWorld(p, place[i]), ks = new Set(keep?.[i] || []);
     const X = printCoords(S.P, M), out = [], side = sideTest(p, M, o.faces);
     for (let t = 0; t < F.length; t += 3) { const v = [F[t], F[t+1], F[t+2]];
@@ -145,6 +147,7 @@ const printCoords = (P, M) => { const X = new Float64Array(P.length);
 // (X, [a, b, c]) -> does this triangle (print coords) get fuzz: a side (not top or bottom), and for 'outside', one
 // that looks out into the open
 function sideTest(p, M, faces) {
+  if (faces === 'none') return () => false;
   const out = faces === 'all' ? null : outsideTest(printCoords(p.v, M), p.f);
   return (X, v) => {
     const e1 = [0,1,2].map(j => X[3*v[1]+j] - X[3*v[0]+j]), e2 = [0,1,2].map(j => X[3*v[2]+j] - X[3*v[0]+j]);
@@ -231,8 +234,8 @@ export function buildPart(parts, i, pl, k, L, keep, opts, MFw) {
   const Xv = X;
   const fuzz = opts.fuzz;
   const mods = [];
-  // finish 'none': no grain skins; fuzz 0: the free sides are plain grain (or nothing)
-  const grain = opts.finish !== 'none', fuzzy = fuzz > 0;
+  // finish 'none': no grain skins; no fuzz (faces 'none' or thickness 0): the free sides are plain grain (or nothing)
+  const grain = opts.finish !== 'none', fuzzy = fuzzOn(opts);
   if (!fuzzy) { groups.side.push(...groups.edge); groups.edge = []; }
   if (grain && groups.top.length) mods.push({name: 'grain top', kind: 'grain', ...prism(groups.top, Xv, 'up')});
   if (grain && groups.side.length) mods.push({name: 'grain', kind: 'grain', ...prism(groups.side, Xv, 'normal')});
@@ -242,7 +245,7 @@ export function buildPart(parts, i, pl, k, L, keep, opts, MFw) {
   const pv = new Float32Array(p.v.length);
   for (let j = 0; j < p.v.length; j += 3) pv.set(toX([p.v[j], p.v[j+1], p.v[j+2]]), j);
   let part = {v: pv, f: p.f}, recessed = false;
-  if (groups.edge.length && fuzz > 0 && MFw) {
+  if (groups.edge.length && MFw) {
     const rc = prism(groups.edge, Xv, 'recess', fuzz), {Manifold, Mesh} = MFw;
     const mk = m => { const me = new Mesh({numProp: 3, vertProperties: m.v, triVerts: m.f}); me.merge(); return new Manifold(me); };
     let A, Bm, C;
@@ -300,9 +303,12 @@ function prism(tris, X, mode, fuzz = 0) {
   return {v, f: new Uint32Array(f)};
 }
 
-// ---------- the whole assembly -> PrusaSlicer 3 project files ----------
-// opts[i] = {finish, fuzz, pdist} for part i; keep[i] = part i's excluded original triangles
-export async function exportProject(parts, place, k, proc, keep, opts, onProgress) {
+// ---------- the whole assembly -> slicer project files ----------
+// opts[i] = {finish, fuzz, pdist} for part i; keep[i] = part i's excluded original triangles;
+// slicer: 'prusa' (PrusaSlicer 3) or 'orca' (OrcaSlicer / Bambu Studio). Settings are written with PrusaSlicer's
+// names and renamed for Orca (ORCA_KEYS).
+export const SLICERS = {prusa: 'PrusaSlicer 3', orca: 'OrcaSlicer'};
+export async function exportProject(parts, place, k, proc, keep, opts, onProgress, slicer = 'prusa') {
   const L = genLog(proc), MFw = await loadManifold(), objs = [], notes = [];
   for (let i = 0; i < parts.length; i++) {
     onProgress?.(i, parts.length);
@@ -313,10 +319,10 @@ export async function exportProject(parts, place, k, proc, keep, opts, onProgres
   bedLayout(objs);
   const cfg = (o, kind) => { const top = FINISHES[o.finish]?.[1], grain = top ? {fill_angle: 135, ...top} : {};
     return kind === 'edge' ? {...grain, fuzzy_skin: 'external', fuzzy_skin_thickness: +o.fuzz, fuzzy_skin_point_dist: +o.pdist} : grain; };
-  const files = project(objs.map(o => ({name: o.name, config: {fill_angle: 45, ironing: false},
+  const objects = objs.map(o => ({name: o.name, config: {fill_angle: 45, ironing: false},
     volumes: [{name: o.name, type: 'ModelPart', config: {}, ...o.part},
-      ...o.mods.map(m => ({name: `${o.name} ${m.name}`, type: 'ParameterModifier', config: cfg(o.opts, m.kind), v: m.v, f: m.f}))]})));
-  return {files, notes};
+      ...o.mods.map(m => ({name: `${o.name} ${m.name}`, type: 'ParameterModifier', config: cfg(o.opts, m.kind), v: m.v, f: m.f}))]}));
+  return {files: slicer === 'orca' ? orcaProject(objects) : project(objects), notes};
 }
 
 // put the parts side by side on the bed (the user arranges them in the slicer)
@@ -366,4 +372,53 @@ export function project(objects) {
     'Metadata/PrusaSlicer3_project.json': enc.encode(JSON.stringify(json)),
   };
 }
+
+// OrcaSlicer's names for the settings above (checked against OrcaSlicer 2.5.3; Bambu Studio is untested). fill_angle turns every infill in
+// PrusaSlicer; in Orca the top surfaces follow the solid infill's direction.
+const ORCA_KEYS = {fill_angle: 'solid_infill_direction', top_fill_pattern: 'top_surface_pattern',
+  fuzzy_skin_point_dist: 'fuzzy_skin_point_distance', ironing: 'ironing_type'};
+const orcaConfig = c => Object.entries(c).map(([key, v]) => key === 'ironing' ? ['ironing_type', v ? 'top' : 'no ironing'] : [ORCA_KEYS[key] || key, String(v)]);
+const ORCA_TYPE = {ModelPart: 'normal_part', ParameterModifier: 'modifier_part', NegativeVolume: 'negative_part'};
+
+// OrcaSlicer / Bambu Studio project (their "BBL" 3MF): 3D/3dmodel.model holds each object as components that point
+// into 3D/Objects/object_N.model (the production extension); Metadata/model_settings.config carries the names, the
+// part types and the settings, per object and per part. No project_settings.config: the slicer keeps the
+// printer, filament and process the user has selected.
+export function orcaProject(objects) {
+  const enc = new TextEncoder(), out = {}, P = 'xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:BambuStudio="http://schemas.bambulab.com/package/2021" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06" requiredextensions="p"';
+  const xs = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+  const f4 = x => { const s = x.toFixed(4); return s.includes('.') ? s.replace(/0+$/, '').replace(/\.$/, '') : s; };
+  const md = (key, v, ind) => `${ind}<metadata key="${xs(key)}" value="${xs(v)}"/>\n`;
+  const nm = objects.reduce((s, o) => s + o.volumes.length, 0), ID = '1 0 0 0 1 0 0 0 1 0 0 0';
+  let vid = 1, oid = nm + 1; const mobjs = [], items = [], rels = [], cfg = [], plate = [];
+  objects.forEach((o, n) => {
+    const path = `3D/Objects/object_${n + 1}.model`, sub = [], comps = [], parts = [];
+    for (const v of o.volumes) {
+      const V = v.v, F = v.f, c = [` <object id="${vid}" p:UUID="${uid(vid)}" type="model">\n  <mesh>\n   <vertices>\n`];
+      for (let j = 0; j < V.length; j += 3) c.push(`    <vertex x="${f4(V[j])}" y="${f4(V[j+1])}" z="${f4(V[j+2])}"/>\n`);
+      c.push('   </vertices>\n   <triangles>\n');
+      for (let j = 0; j < F.length; j += 3) c.push(`    <triangle v1="${F[j]}" v2="${F[j+1]}" v3="${F[j+2]}"/>\n`);
+      c.push('   </triangles>\n  </mesh>\n </object>\n'); sub.push(c.join(''));
+      comps.push(`    <component p:path="/${path}" objectid="${vid}" p:UUID="${uid(vid, 1)}" transform="${ID}"/>\n`);
+      parts.push(`    <part id="${vid}" subtype="${ORCA_TYPE[v.type]}">\n` + md('name', v.name, '      ') + md('matrix', '1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1', '      ')
+        + orcaConfig(v.config).map(([key, x]) => md(key, x, '      ')).join('') + '    </part>\n');
+      vid++;
+    }
+    out[path] = enc.encode(`<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="en-US" ${P}>\n <metadata name="BambuStudio:3mfVersion">1</metadata>\n <resources>\n${sub.join('')} </resources>\n <build/>\n</model>\n`);
+    rels.push(` <Relationship Target="/${path}" Id="rel-${n + 1}" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>\n`);
+    mobjs.push(`  <object id="${oid}" p:UUID="${uid(oid)}" type="model">\n   <components>\n${comps.join('')}   </components>\n  </object>\n`);
+    items.push(`  <item objectid="${oid}" p:UUID="${uid(oid, 2)}" transform="${ID}" printable="1"/>\n`);
+    cfg.push(`  <object id="${oid}">\n` + md('name', o.name, '    ') + md('extruder', 1, '    ') + orcaConfig(o.config).map(([key, x]) => md(key, x, '    ')).join('') + parts.join('') + '  </object>\n');
+    plate.push(`    <model_instance>\n${md('object_id', oid, '      ')}${md('instance_id', 0, '      ')}${md('identify_id', oid, '      ')}    </model_instance>\n`);
+    oid++;
+  });
+  out['3D/3dmodel.model'] = enc.encode(`<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="en-US" ${P}>\n <metadata name="Application">Woodshop</metadata>\n <metadata name="BambuStudio:3mfVersion">1</metadata>\n <resources>\n${mobjs.join('')} </resources>\n <build p:UUID="${uid(0, 3)}">\n${items.join('')} </build>\n</model>\n`);
+  out['3D/_rels/3dmodel.model.rels'] = enc.encode(`<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\n${rels.join('')}</Relationships>\n`);
+  out['Metadata/model_settings.config'] = enc.encode(`<?xml version="1.0" encoding="UTF-8"?>\n<config>\n${cfg.join('')}  <plate>\n${md('plater_id', 1, '    ')}${md('plater_name', '', '    ')}${md('locked', 'false', '    ')}${plate.join('')}  </plate>\n  <assemble>\n  </assemble>\n</config>\n`);
+  out['[Content_Types].xml'] = enc.encode('<?xml version="1.0" encoding="UTF-8"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">\n <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>\n <Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>\n <Default Extension="config" ContentType="text/xml"/>\n</Types>\n');
+  out['_rels/.rels'] = enc.encode('<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\n <Relationship Target="/3D/3dmodel.model" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>\n</Relationships>\n');
+  return out;
+}
+// stable UUIDs, as Orca writes them: the id in front, a fixed tail per kind
+const uid = (id, kind = 0) => `${id.toString(16).padStart(8, '0')}-${['61cb', 'b206', 'b1ec', '22b5'][kind]}-4c03-9d28-80fed5dfa1dc`;
 const uuid = () => globalThis.crypto?.randomUUID?.() ?? 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random()*16 | 0; return (c === 'x' ? r : r & 3 | 8).toString(16); });

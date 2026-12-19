@@ -23,14 +23,14 @@ test('kumiko box: six parts apart, inside the log, tightly', () => {
 });
 test('three cubes, touching or not, come apart', () => {
   for (const P of [[cube([0,0,0], 30), cube([50,0,0], 30), cube([100,0,0], 30)], [cube([0,0,0], 30), cube([30,0,0], 30), cube([60,0,0], 30)]]) {
-    const b = run(P); ok(b); assert.deepEqual(b.size.map(Math.round).sort((x, y) => y - x), [61, 61, 30], 'balanced: an L');
-    const c = run(P, SCALE, 'compact'); ok(c); assert.ok(c.fill > .95, `compact: a row, fill ${c.fill}`); }
+    const b = run(P); ok(b); assert.deepEqual(b.size.map(Math.round).sort((x, y) => y - x), [61, 61, 30], 'stacked: an L');
+    const f = run(P, SCALE, 'flat'); ok(f); assert.ok(f.fill > .95, `flat: a row, fill ${f.fill}`); }
 });
-test('strategies on the kumiko box: balanced stacks, compact and flat lie in one layer on a big log', () => {
+test('strategies on the kumiko box: stacked stacks, flat lies in one layer on a big log', () => {
   const thin = r => Math.min(...r.size);
-  const b = run(kumiko(), .8), c = run(kumiko(), .8, 'compact'), f = run(kumiko(), .8, 'flat');
-  ok(b); ok(c); ok(f); console.log('strategies', {balanced: b.size.map(Math.round), compact: c.size.map(Math.round), flat: f.size.map(Math.round)});
-  assert.ok(Math.max(...b.size) < Math.max(...c.size), 'balanced keeps the longest side short');
+  const b = run(kumiko(), .8), f = run(kumiko(), .8, 'flat');
+  ok(b); ok(f); console.log('strategies', {stacked: b.size.map(Math.round), flat: f.size.map(Math.round)});
+  assert.ok(Math.max(...b.size) < Math.max(...f.size), 'stacked keeps the longest side short');
   assert.ok(thin(f) < 5, 'flat: one layer');
 });
 test('forty blocks', () => {

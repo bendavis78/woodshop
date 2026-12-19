@@ -13,7 +13,7 @@ vec3 shade(vec3 col, vec3 dp, vec3 eye) {
 }`;
 const FS = `#version 300 es
 precision highp float; precision highp int;
-in vec3 dp; uniform vec3 uEye, uEarly, uLate, uOut; uniform vec4 uTint; uniform mat4 uLogInv; uniform float uCut, uDpr; uniform int uPat;
+in vec3 dp; uniform vec3 uEye, uEarly, uLate, uOut; uniform vec4 uTint; uniform mat4 uLogInv; uniform float uCut, uDpr, uPlain, uId; uniform int uPat;
 out vec4 o;
 ${FIELD_GLSL}
 ${LIGHT}
@@ -29,10 +29,12 @@ void main(){
   vec3 p = (uLogInv*vec4(dp, 1.)).xyz;
   float rho = rhoOf(p); bool out_ = rho > uR || abs(p.z) > uHalf;
   if (out_ && uCut > .5) discard;
+  if (uId >= 0.) { o = vec4(mod(uId, 256.)/255., floor(uId/256.)/255., 0., 1.); return; }   // the outline's id pass
   vec2 b = bandOf(rho); float fw = max(fwidth(rho), 1e-4);
   bool early = int(b.x) % 2 == 1;
   vec3 a = early ? uEarly : uLate, c = early ? uLate : uEarly;
   vec3 col = out_ ? uOut : mix(c, a, .5 + .5*clamp(b.y/fw, 0., 1.));   // band edges antialiased over one pixel
+  if (uPlain > .5) col = mix(uLate, uEarly, .3);   // an untreated surface: the material, no figure
   col *= uCut > .5 ? .8 : 1.; col = mix(col, uTint.rgb, uTint.a);
   o = vec4(shade(col, dp, uEye), 1.);
 }`;
@@ -44,6 +46,22 @@ void main(){   // the bark: see-through, stronger where the surface turns away (
   o = vec4(vec3(.93,.78,.58), .07 + .55*g*g*g);
 }`;
 
+// part outlines: a pass draws each part's id (0: no part), then a screen pass darkens the pixels whose neighbours
+// hold another id, so only the edges between parts (and their silhouettes) are drawn, not the parts' own details
+const QVS = `#version 300 es
+void main(){ vec2 q = vec2(gl_VertexID & 1, gl_VertexID >> 1)*4. - 1.; gl_Position = vec4(q, 0., 1.); }`;
+const OFS = `#version 300 es
+precision highp float;
+uniform sampler2D uIds; uniform vec4 uLine; out vec4 o;
+void main(){
+  ivec2 q = ivec2(gl_FragCoord.xy), m = textureSize(uIds, 0) - 1; vec4 c = texelFetch(uIds, q, 0); float n = 0.;
+  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++)
+    if (texelFetch(uIds, clamp(q + ivec2(x, y), ivec2(0), m), 0) != c) n += (x == 0 || y == 0) ? 1. : .5;
+  if (n == 0.) discard;
+  o = vec4(uLine.rgb, uLine.a*min(n/2., 1.));
+}`;
+const LINE = [.05, .035, .025, .6];
+
 export function makeRenderer(canvas) {
   const gl = canvas.getContext('webgl2', {antialias: true});
   if (!gl) throw new Error('This browser has no WebGL2.');
@@ -52,6 +70,9 @@ export function makeRenderer(canvas) {
     gl.bindAttribLocation(p, 0, 'p'); gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
     const locs = {}; return {p, U: n => locs[n] ??= gl.getUniformLocation(p, n)}; };
   const P = prog(FS), B = prog(SFS), btex = gl.createTexture();
+  const qprog = () => { const p = gl.createProgram(); gl.attachShader(p, sh(gl.VERTEX_SHADER, QVS)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, OFS)); gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p)); return p; };
+  let O = null, ids = null;   // made on first use: only the log view draws outlines
   let vaos = [], overs = new Map(), logVer = -1, barkVer = -1, bark = null;
   const R = {gl, canvas,
     setParts(parts) {
@@ -78,8 +99,8 @@ export function makeRenderer(canvas) {
     quads: (() => { const vao = gl.createVertexArray(); gl.bindVertexArray(vao); const vb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vb);
       gl.bufferData(gl.ARRAY_BUFFER, 18*3*4, gl.DYNAMIC_DRAW); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
       gl.bindVertexArray(null); return {vao, vb}; })(),
-    // items: [{M: source -> display, draw(), tint, cut, log: display -> log}]; shell: log -> display, or null
-    render({V, eye, items, shell, log, logVer: ver, colors, cull}) {
+    // items: [{i: part, M: source -> display, draw(), tint, cut, log: display -> log}]; shell: log -> display, or null; outline: draw the parts' outlines
+    render({V, eye, items, shell, log, logVer: ver, colors, cull, outline}) {
       begin(gl, canvas);
       gl.useProgram(P.p); const U = P.U;
       if (logVer !== ver) { logVer = ver; gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, btex);
@@ -87,14 +108,38 @@ export function makeRenderer(canvas) {
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, log.B.length, 1, 0, gl.RED, gl.FLOAT, log.B); }
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, btex); gl.uniform1i(U('uB'), 0); gl.uniform1i(U('uN'), log.B.length);
       gl.uniform3fv(U('uH'), log.H); gl.uniform3fv(U('uP'), log.P); gl.uniform1f(U('uKink'), log.kink); gl.uniform1f(U('uR'), LOGR); gl.uniform1f(U('uHalf'), LOGH);
-      gl.uniform3fv(U('uEarly'), colors.early); gl.uniform3fv(U('uLate'), colors.late); gl.uniform3fv(U('uOut'), [.49,.49,.49]);
+      gl.uniform3fv(U('uEarly'), colors.early); gl.uniform3fv(U('uLate'), colors.late); gl.uniform3fv(U('uOut'), colors.out);
       gl.uniformMatrix4fv(U('uV'), true, new Float32Array(V)); gl.uniform3fv(U('uEye'), eye); gl.uniform1f(U('uDpr'), Math.min(devicePixelRatio, 2));
       gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.depthFunc(gl.LESS); cull ? gl.enable(gl.CULL_FACE) : gl.disable(gl.CULL_FACE);
-      for (const it of items) { gl.uniformMatrix4fv(U('uM'), true, new Float32Array(it.M)); gl.uniformMatrix4fv(U('uLogInv'), true, new Float32Array(it.log));
-        gl.uniform4fv(U('uTint'), it.tint || [0,0,0,0]); gl.uniform1f(U('uCut'), it.cut ? 1 : 0); gl.uniform1i(U('uPat'), it.pat || 0);
+      const pass = idPass => { for (const it of items) { if (idPass && it.over) continue;
+        gl.uniformMatrix4fv(U('uM'), true, new Float32Array(it.M)); gl.uniformMatrix4fv(U('uLogInv'), true, new Float32Array(it.log));
+        gl.uniform4fv(U('uTint'), it.tint || [0,0,0,0]); gl.uniform1f(U('uCut'), it.cut ? 1 : 0); gl.uniform1i(U('uPat'), it.pat || 0); gl.uniform1f(U('uPlain'), it.plain ? 1 : 0);
+        gl.uniform1f(U('uId'), idPass ? (it.i ?? -1) + 1 : -1);
         if (it.over) { gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(-1, -2); gl.depthFunc(gl.LEQUAL); }
         it.draw();
-        if (it.over) { gl.disable(gl.POLYGON_OFFSET_FILL); gl.depthFunc(gl.LESS); } }
+        if (it.over) { gl.disable(gl.POLYGON_OFFSET_FILL); gl.depthFunc(gl.LESS); } } };
+      if (outline) {
+        const W = canvas.width, H = canvas.height;
+        if (!ids) { O = qprog(); ids = {fb: gl.createFramebuffer(), tex: gl.createTexture(), depth: gl.createRenderbuffer(), vao: gl.createVertexArray(), W: 0, H: 0}; }
+        gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, ids.tex);
+        if (ids.W !== W || ids.H !== H) { ids.W = W; ids.H = H;
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, W, H, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+          gl.bindRenderbuffer(gl.RENDERBUFFER, ids.depth); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, W, H);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, ids.fb);
+          gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, ids.tex, 0);
+          gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, ids.depth); }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, ids.fb); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+        pass(true);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      }
+      pass(false);
+      if (outline) {
+        gl.useProgram(O); gl.uniform1i(gl.getUniformLocation(O, 'uIds'), 1); gl.uniform4fv(gl.getUniformLocation(O, 'uLine'), LINE);
+        gl.disable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.bindVertexArray(ids.vao); gl.drawArrays(gl.TRIANGLES, 0, 3);
+        gl.disable(gl.BLEND); gl.enable(gl.DEPTH_TEST);
+      }
       if (shell) {
         if (barkVer !== ver) { const b = barkMesh(log); barkVer = ver;
           if (!bark) { bark = {vao: gl.createVertexArray(), vb: gl.createBuffer(), ib: gl.createBuffer()}; gl.bindVertexArray(bark.vao);
