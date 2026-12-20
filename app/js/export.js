@@ -11,7 +11,10 @@
 import {genLog, rhoAt, bandOf, LOGR, LOGH} from './log.js';
 import {viewFromWorld} from './layout.js';
 
-export const EXPORT_DEF = {finish: 'lines', fuzz: .22, pdist: .8, faces: 'outside'};
+export const EXPORT_DEF = {finish: 'lines', fuzz: .22, pdist: .8, faces: 'outside', merge: true};
+// merge: on level top faces, bands narrower than MERGE mm (earlywood or latewood) join their neighbours. The slicer
+// fills each band on its own, and one too thin for a line (or for whole concentric loops) is left as a gap.
+export const MERGE = .9;
 // which free sides get fuzzy skin. outside: a side is an outside edge when, looking straight out from it (level, in the
 // print pose), nothing of its own part is in the way; walls facing another wall (grooves, slots, holes) stay smooth.
 export const FACES = {outside: 'Outside edges', all: 'All free sides', none: 'None'};
@@ -197,14 +200,20 @@ export function buildPart(parts, i, pl, k, L, keep, opts, MFw) {
       X.push(X[3*u] + t*(X[3*v]-X[3*u]), X[3*u+1] + t*(X[3*v+1]-X[3*u+1]), X[3*u+2] + t*(X[3*v+2]-X[3*u+2])); R.push(levels[li]); edgePts.set(key, id); }
     return id; };
   const lvlIdx = r => { let lo = 0, hi = levels.length; while (lo < hi) { const m = (lo+hi) >> 1; if (levels[m] <= r) lo = m+1; else hi = m; } return lo; };   // first level > r
-  const groups = {top: [], side: [], edge: []};
+  const groups = {top: [], side: [], edge: []}, levelsTop = new Map(), merge = opts.merge && opts.finish !== 'none' && MFw;
   const zEnd = LOGH*k;
   for (let t = 0; t < F.length; t += 3) {
     const v = [F[t], F[t+1], F[t+2]], o = own[t/3];
     const e1 = [0,1,2].map(j => X[3*v[1]+j] - X[3*v[0]+j]), e2 = [0,1,2].map(j => X[3*v[2]+j] - X[3*v[0]+j]);
     const n = [e1[1]*e2[2]-e1[2]*e2[1], e1[2]*e2[0]-e1[0]*e2[2], e1[0]*e2[1]-e1[1]*e2[0]], nl = Math.hypot(...n); if (!(nl > 1e-12)) continue;
     const nz = n[2]/nl, free = !keepSet.has(o) && !isJoint(S, v, near);
-    const g = nz > TOPZ ? groups.top : free && side(X, v) ? groups.edge : groups.side;
+    let g = nz > TOPZ ? groups.top : free && side(X, v) ? groups.edge : groups.side;
+    if (g === groups.top && merge) {   // a level top face: its earlywood is redrawn in 2D, below
+      const zs = v.map(x => X[3*x+2]), z = (zs[0] + zs[1] + zs[2])/3;
+      if (Math.max(...zs) - Math.min(...zs) < .01) { const key = z.toFixed(2); let lv = levelsTop.get(key);
+        if (!lv) levelsTop.set(key, lv = {z, all: [], early: []});
+        lv.all.push(...v); g = lv.early; }
+    }
     const rs = v.map(x => R[x]), l0 = lvlIdx(Math.min(...rs)), l1 = lvlIdx(Math.max(...rs));   // levels l0..l1-1 cross it
     const early = (ids, rm) => { if (rm >= LOGR) return false; const zc = (X[3*ids[0]] + X[3*ids[1]] + X[3*ids[2]])/3; if (Math.abs(zc) > zEnd) return false;
       return (bandOf(L, rm) % 2 === 1) !== !!opts.invert; };
@@ -237,7 +246,10 @@ export function buildPart(parts, i, pl, k, L, keep, opts, MFw) {
   // finish 'none': no grain skins; no fuzz (faces 'none' or thickness 0): the free sides are plain grain (or nothing)
   const grain = opts.finish !== 'none', fuzzy = fuzzOn(opts);
   if (!fuzzy) { groups.side.push(...groups.edge); groups.edge = []; }
-  if (grain && groups.top.length) mods.push({name: 'grain top', kind: 'grain', ...prism(groups.top, Xv, 'up')});
+  const top = [];
+  if (grain && groups.top.length) top.push(prism(groups.top, Xv, 'up'));
+  if (grain) for (const lv of levelsTop.values()) { const m = mergedTop(lv, Xv, MFw); if (m) top.push(m); }
+  if (top.length) mods.push({name: 'grain top', kind: 'grain', ...joinMeshes(top)});
   if (grain && groups.side.length) mods.push({name: 'grain', kind: 'grain', ...prism(groups.side, Xv, 'normal')});
   if (groups.edge.length) mods.push({name: 'grain edge', kind: 'edge', ...prism(groups.edge, Xv, 'normal')});
 
@@ -257,6 +269,30 @@ export function buildPart(parts, i, pl, k, L, keep, opts, MFw) {
   }
   return {part, mods, recessed};
 }
+
+// One level of top faces: its earlywood as a 2D region, opened then closed by MERGE/2 (so no band of either wood
+// is narrower than MERGE), kept inside the faces, and extruded from DEPTH below to OUT above.
+function mergedTop(lv, X, MFw) {
+  if (!lv.early.length) return null;
+  const {CrossSection} = MFw, r = MERGE/2, live = [];
+  const cs = ids => { const P = [];
+    for (let t = 0; t < ids.length; t += 3) { const q = [ids[t], ids[t+1], ids[t+2]].map(id => [X[3*id], X[3*id+1]]);
+      const a = (q[1][0]-q[0][0])*(q[2][1]-q[0][1]) - (q[1][1]-q[0][1])*(q[2][0]-q[0][0]);
+      if (Math.abs(a) < 1e-12) continue; P.push(a > 0 ? q : q.reverse()); }
+    const c = new CrossSection(P); live.push(c); return c; };
+  const step = (c, d) => { const o = c.offset(d, 'Round', 2, 24); live.push(o); return o; };
+  try {
+    const all = cs(lv.all), early = cs(lv.early);
+    const done = step(step(step(step(early, -r), r), r), -r).intersect(all); live.push(done);
+    if (done.isEmpty()) return null;
+    const e = done.extrude(DEPTH + OUT), m = e.translate([0, 0, lv.z - DEPTH]), g = m.getMesh(); e.delete(); m.delete();
+    return {v: Float32Array.from(g.vertProperties), f: Uint32Array.from(g.triVerts)};
+  } finally { for (const c of live) c.delete(); }
+}
+const joinMeshes = ms => { if (ms.length === 1) return ms[0];
+  const v = new Float32Array(ms.reduce((s, m) => s + m.v.length, 0)), f = new Uint32Array(ms.reduce((s, m) => s + m.f.length, 0));
+  let nv = 0, nf = 0; for (const m of ms) { v.set(m.v, nv); for (let j = 0; j < m.f.length; j++) f[nf+j] = m.f[j] + nv/3; nv += m.v.length; nf += m.f.length; }
+  return {v, f}; };
 
 // Thicken a set of surface triangles (ids into X) into a closed skin: the outer copy OUT above the surface, the
 // inner copy DEPTH below it (straight down for 'up'; along the vertex normal for 'normal'; for 'recess' fuzz mm in,

@@ -513,16 +513,19 @@ $('faces').innerHTML = '<option value="" hidden>Mixed</option>' + Object.entries
 // the controls show the selected parts' settings ("Mixed" / "mixed" where they differ); changing one sets it on all of them
 function exportUI() {
   if (!ASM || !S.exp.length) return;
-  if (!S.sel.length) { $('finish').selectedIndex = $('faces').selectedIndex = -1; $('fuzzctl').classList.remove('off');
+  if (!S.sel.length) { $('finish').selectedIndex = $('faces').selectedIndex = -1; $('fuzzctl').classList.remove('off'); $('merge').checked = $('merge').indeterminate = false;
     for (const [k] of FUZZ) $('e_'+k+'o').textContent = '–'; return; }
   const X = S.sel.map(i => S.exp[i]), same = k => X.every(x => x[k] === X[0][k]);
   $('finish').value = same('finish') ? X[0].finish : ''; $('faces').value = same('faces') ? X[0].faces : '';
+  $('merge').indeterminate = !same('merge'); $('merge').checked = same('merge') && X[0].merge;
+  const plain = X.every(x => x.finish === 'none'); dis($('merge'), plain); dis($('mergetog'), plain);
   const off = X.every(x => x.faces === 'none'); $('fuzzctl').classList.toggle('off', off); dis($('fuzzctl'), off);
   for (const [k,,,,,u] of FUZZ) { const el = $('e_'+k); if (document.activeElement !== el) el.value = X[0][k];
     $('e_'+k+'o').textContent = same(k) ? fmt(X[0][k]) + unit(u) : 'mixed'; }
 }
 const setExp = (k, v) => { for (const i of S.sel) S.exp[i] = {...S.exp[i], [k]: v}; };
 for (const k of ['finish', 'faces']) $(k).addEventListener('change', e => { setExp(k, e.target.value); exportUI(); commit(); });
+$('merge').addEventListener('change', e => { setExp('merge', e.target.checked); exportUI(); commit(); });
 for (const [k,,,,,u] of FUZZ) {
   $('e_'+k).addEventListener('input', e => { setExp(k, +e.target.value); $('e_'+k+'o').textContent = fmt(e.target.value) + unit(u); });
   $('e_'+k).addEventListener('change', () => { exportUI(); commit(); }); }

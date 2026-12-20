@@ -6,7 +6,7 @@ import {analyse} from '../app/js/tasks.js';
 import {pack} from '../app/js/layout.js';
 import {genLog, PDEF} from '../app/js/log.js';
 import {volume} from '../app/js/mesh.js';
-import {contactMeshes, fuzzFaces, buildPart, exportProject, loadManifold, EXPORT_DEF} from '../app/js/export.js';
+import {contactMeshes, fuzzFaces, buildPart, exportProject, loadManifold, EXPORT_DEF, MERGE} from '../app/js/export.js';
 
 const L = genLog(PDEF), k = .5;
 const named = (name, m) => ({name, ...m});
@@ -65,6 +65,23 @@ test('fuzzy skin "none": no edge modifier, no recess; with finish "none" too, no
   assert.ok(!b.recessed);
   assert.deepEqual(buildPart(parts, 0, pl, k, L, [], {...EXPORT_DEF, faces: 'none', finish: 'none'}, MF).mods, []);
   assert.equal(fuzzFaces(parts, [pl], {}, [{faces: 'none'}])[0].length, 0);
+});
+
+test('merge: no band on a top face is narrower than MERGE; off, the thin ones stay', async () => {
+  const MF = await loadManifold(), {CrossSection} = MF, parts = kumiko(); analyse(parts);
+  const i = 5, place = pack(parts, k, L);   // the bottom panel: one wide top face crossed by many bands
+  // the top skin's footprint just under the top face, and how much of it a MERGE-wide opening would remove
+  const thin = merge => { const b = buildPart(parts, i, place[i], k, L, [], {...EXPORT_DEF, merge}, MF), m = b.mods.find(x => x.name === 'grain top');
+    assert.ok(closed(m), 'the top skin is closed');
+    let zt = -Infinity; for (let j = 2; j < m.v.length; j += 3) zt = Math.max(zt, m.v[j]);
+    const me = new MF.Mesh({numProp: 3, vertProperties: m.v, triVerts: m.f}); me.merge();
+    const M = new MF.Manifold(me), cs = M.slice(zt - .5), e = cs.offset(-MERGE/2*.95, 'Round'), o = e.offset(MERGE/2*.95, 'Round');
+    const lost = cs.area() - o.area(), all = cs.area(); for (const x of [M, cs, e, o]) x.delete();
+    return {lost, all}; };
+  const on = thin(true), off = thin(false);
+  console.log('merge', {on, off});
+  assert.ok(on.lost < .01*on.all, `merged: ${on.lost.toFixed(1)} of ${on.all.toFixed(0)} mm² in thin bands`);
+  assert.ok(off.lost > 4*on.lost + 1, `not merged: ${off.lost.toFixed(1)} mm² in thin bands`);
 });
 
 test('kumiko box: a PrusaSlicer 3 project with the settings on each volume', async () => {

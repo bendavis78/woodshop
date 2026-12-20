@@ -161,6 +161,8 @@ dialog .cardhd{margin-bottom:10px}
 .tog input::before{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;transition:transform .15s}
 .tog input:checked{background:var(--acc)}.tog input:checked::before{transform:translateX(12px)}
 .tog input:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.tog input:indeterminate::before{transform:translateX(6px)}
+.tog:has(input:disabled){opacity:.45;cursor:default}.tog input:disabled{pointer-events:none}
 #stage .tools{right:100px}
 .tools .tog{padding:6px 10px;border-radius:8px;border:1px solid #4a3a2d;background:#2a211a;color:#f1e7da}
 .key i.pat-j{background:repeating-linear-gradient(135deg,#140e0a 0 2px,transparent 2px 5px),#c99a62}
@@ -250,6 +252,7 @@ dialog .cardhd{margin-bottom:10px}
     <fieldset class="psel" data-off="Select one or more parts to set their top finish and fuzzy skin">
     <h2><label for="finish">Top finish</label></h2>
     <select id="finish"></select>
+    <label class="tog" id="mergetog" title="On flat tops, merge ring bands narrower than about two lines into their neighbours: the slicer can't fill them and leaves gaps" data-off="Choose a top finish to merge thin bands"><input type="checkbox" role="switch" id="merge">Merge thin bands</label>
     <h2>Fuzzy skin</h2>
     <div class="row"><label for="faces">Faces</label><select id="faces" class="span2"></select></div>
     <fieldset id="fuzzctl" data-off="Pick the faces that get fuzzy skin to set its thickness and point distance"></fieldset>

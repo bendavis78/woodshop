@@ -288,3 +288,11 @@ restored when the same file is opened again (keyed by name and every part's box)
   Importing a single object no longer warns ("one solid body"): one part is a valid assembly.
 - 2026-12-19: a body wound inside out (negative signed volume, as in some STL exports) is turned right side out on
   import. The assembly view culls back faces, so such a part showed its inside; the export's booleans need it too.
+- 2026-12-19: **Merge thin bands** (per part, on by default, under Top finish). The slicer fills each band of a top
+  face on its own, and one narrower than a line (or than whole concentric loops) is left as a gap. With it on, each
+  level top face's earlywood is opened then closed by MERGE/2 (0.45 mm, manifold's 2D offsets), so no band of either
+  wood is narrower than 0.9 mm, then extruded as the top skin. Sloped tops keep the exact bands. The preview still
+  draws the exact field: the two differ only in strips too thin to print. Measured on the kumiko bottom panel
+  (PrusaSlicer 3 defaults, top layer left unfilled): concentric 1.9 % → 0.7 %, crossed lines 1.3 % → 0.4 %. No
+  slicer setting did it: narrower top lines and gap fill didn't help, classic walls made it worse, and ironing
+  (which the export turns off per part) would flatten the line direction that shows the rings.
