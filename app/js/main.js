@@ -24,9 +24,10 @@ const LS = {get: (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ??
 // ASM: the loaded assembly (geometry, not in history). S: everything the user changes; S.place, S.k and S.proc
 // are in the history. S.place[i] = {Q, t}: part i in the log's frame (layout.js); S.k = mm per log unit.
 // S.keep[i] = part i's original triangles kept clear of fuzz (faces the user excluded); S.exp[i] = part i's export
-// settings {finish, fuzz, pdist}. Both are in the history.
+// settings {finish, fuzz, pdist}. Both are in the history. S.print = the print layout, or null (each part prints as
+// it lies in the log): {name, prints: per part {M: assembly -> print, obj} or null}; in the history too.
 let ASM = null, LOG = null, logVer = 0, stamp = null, marking = false, isolate = false;
-let S = {place: [], keep: {}, exp: [], k: SCALE, how: 'stacked', proc: {...PDEF}, sel: [0], explode: false, cam: {a: -1.1, e: .38, d: 300}, lcam: {a: -2.2, e: .5, d: 430}, boards: true, bark: true, cut: null};
+let S = {place: [], keep: {}, exp: [], print: null, k: SCALE, how: 'stacked', proc: {...PDEF}, sel: [0], explode: false, cam: {a: -1.1, e: .38, d: 300}, lcam: {a: -2.2, e: .5, d: 430}, boards: true, bark: true, cut: null};
 const stampOf = () => JSON.stringify([S.k, S.proc, S.how]);   // what the last packing was made for
 
 // ---------- worker (falls back to this thread) ----------
@@ -43,6 +44,8 @@ async function work(op, args, onp) {
   if (op === 'setParts') { inline.parts = args.parts.map(p => ({...p})); inline.t.analyse(inline.parts); return inline.parts.map(p => ({box: p.box, axes: p.axes})); }
   if (op === 'pack') return inline.t.packTask(inline.parts, args.k, args.proc, args.how);
   if (op === 'contacts') return inline.t.contactsTask(inline.parts);
+  if (op === 'fuzz') return inline.t.fuzzTask(inline.parts, args);
+  if (op === 'print') return inline.t.printTask(inline.parts, args);
   if (op === 'export') return inline.t.exportTask(inline.parts, args, onp);
 }
 
@@ -61,10 +64,10 @@ async function setAssembly(a) {   // a = {name, parts, sample?}
   ASM.contacts = null; ASM.adj = []; fuzzKey = ''; a.parts.forEach((_, i) => { for (const o of 'jkz') asmR.setOverlay(o+i, null); });
   for (const l of LISTS) l.innerHTML = '';
   $('asmname').textContent = a.sample ? 'sample: kumiko box' : a.name;
-  S.sel = [0]; S.keep = {}; S.exp = a.parts.map(() => ({...EXPORT_DEF})); S.cam = {a: -1.1, e: .38, d: ASM.size*2.1}; S.tgt = [...ASM.centre]; S.cut = null; S.ltgt = null;
+  S.sel = [0]; S.keep = {}; S.print = null; S.exp = a.parts.map(() => ({...EXPORT_DEF})); S.cam = {a: -1.1, e: .38, d: ASM.size*2.1}; S.tgt = [...ASM.centre]; S.cut = null; S.ltgt = null;
   const last = LS.get(LASTK, null);
   if (last?.asm === ASM.key && last.state?.place?.length === a.parts.length) restore(last.state); else await repack();
-  H = {list: [], idx: -1}; keepUI(); commit(); fitLog(); update(); status('');
+  H = {list: [], idx: -1}; keepUI(); printUI(); commit(); fitLog(); update(); status('');
 }
 async function repack() {
   status('Packing…');
@@ -424,6 +427,7 @@ function showView(v) { $('views').dataset.view = v; for (const b of $('viewsw').
 for (const b of $('viewsw').children) b.addEventListener('click', () => showView(b.dataset.v));
 showTab(TABS.some(t => t.id === 'tab-' + UI.tab) ? UI.tab : 'parts'); showOpts(UI.drawer ?? !matchMedia('(max-width:820px)').matches); gizmoUI(); showView(['asm', 'both', 'log'].includes(UI.view) ? UI.view : 'both');
 
+
 // ---------- colours: the palette button in either view opens them ----------
 // e / l: earlywood / latewood bands, o: outside the log, s: selected parts, u: parts not selected (log view)
 const COLDEF = {e: '#b5835a', l: '#986a44', o: '#7d7d7d', s: '#8ff0a4', u: '#62a0ea'}, CK = 'woodshop.colors.v1', HEX = /^#[0-9a-f]{6}$/i;
@@ -537,9 +541,9 @@ function loadContacts() {
 // where the fuzzy skin goes: worked out again (in the worker) when the placement, exclusions or settings change
 let fuzzKey = '', fuzzBusy = false;
 async function refreshFuzz() {
-  if (!ASM || UI.tab !== 'export' || fuzzBusy) return; const key = JSON.stringify([S.place, S.keep, S.exp]); if (key === fuzzKey) return;
+  if (!ASM || UI.tab !== 'export' || fuzzBusy) return; const key = JSON.stringify([S.place, S.keep, S.exp, S.print]); if (key === fuzzKey) return;
   fuzzBusy = true; const a = ASM;
-  try { await loadContacts(); const r = await work('fuzz', {place: S.place, keep: S.keep, exp: S.exp});
+  try { await loadContacts(); const r = await work('fuzz', {place: S.place, keep: S.keep, exp: S.exp, prints: S.print?.prints});
     if (ASM === a) { fuzzKey = key; r.forEach((f, i) => asmR.setOverlay('z'+i, {v: a.contacts[i].v, f})); dirty = true; } }
   finally { fuzzBusy = false; }
   refreshFuzz();   // catch up with changes made meanwhile
@@ -550,6 +554,23 @@ function exportTab() { const on = UI.tab === 'export';
 function markMode(on) { marking = on; $('kmark').checked = on; $('gl').classList.toggle('marking', on); }
 $('kmark').addEventListener('change', e => markMode(e.target.checked));
 $('kclear').addEventListener('click', () => { S.keep = {}; keepUI(); commit(); });
+// the print layout: the file as it is printed; each part is found in it by shape
+$('pload').addEventListener('click', () => $('pfile').click());
+$('pfile').addEventListener('change', async e => { const file = e.target.files[0]; e.target.value = ''; if (!file || !ASM) return;
+  const a = ASM; status(`Reading ${file.name}…`);
+  try { const r = await work('print', {name: file.name, buf: await file.arrayBuffer()}); if (ASM !== a) return;
+    const n = r.prints.filter(Boolean).length;
+    if (!n) return status(`None of the parts is in ${file.name}.`, true);
+    S.print = {name: r.name, prints: r.prints}; printUI(); commit();
+    const miss = ASM.parts.filter((_, i) => !r.prints[i]).map(p => p.name);
+    status(miss.length ? `Not in ${file.name}, so printed as in the log: ${miss.join(', ')}.` : ''); }
+  catch (err) { status('Could not open that file: ' + (err.message || err), true); console.error(err); } });
+$('pclear').addEventListener('click', () => { S.print = null; printUI(); commit(); });
+const PTIP = 'Open the file as you print it (a print-in-place plate, parts turned for printing). Each part prints in its pose there, the rings still come from where it sits in the log, and parts in one object of that file stay one object';
+function printUI() { if (!ASM) return; const p = S.print, n = p ? p.prints.filter(Boolean).length : 0;
+  $('pload').textContent = p ? p.name : 'Open…';
+  $('pload').title = p ? `${p.name}: ${n} of ${ASM.parts.length} part${ASM.parts.length > 1 ? 's' : ''} print as laid out there. Click to open another` : PTIP;
+  dis($('pclear'), !p); }
 // a face = the triangles reached from the clicked one across edges that bend less than 25°
 function faceOf(i, t0) {
   const p = ASM.parts[i], f = p.f, v = p.v;
@@ -579,7 +600,7 @@ $('export').addEventListener('click', async () => {
   const b = $('export'); dis(b, true);
   try {
     status('Building the export…');
-    const r = await work('export', {place: S.place, k: S.k, proc: S.proc, keep: S.keep, opts: S.exp, slicer: $('slicer').value}, (i, n) => status(`Building part ${i+1} of ${n}…`));
+    const r = await work('export', {place: S.place, k: S.k, proc: S.proc, keep: S.keep, opts: S.exp, slicer: $('slicer').value, prints: S.print?.prints}, (i, n) => status(`Building part ${i+1} of ${n}…`));
     const url = URL.createObjectURL(new Blob([r.buf], {type: 'model/3mf'})), a = document.createElement('a');
     a.href = url; a.download = `${ASM.name} (woodshop).3mf`; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
     if (r.notes.length) { status(`Exported. No recess on ${r.notes.join(', ')}: the fuzz may stand proud there.`, true); setTimeout(() => status(''), 9000); }
@@ -592,11 +613,11 @@ $('export').addEventListener('click', async () => {
 let curName = '';   // the saved layout this one came from (or was last saved as)
 const SK = 'woodshop.saved.v3', LASTK = 'woodshop.last.v3', HMAX = 100;
 let H = {list: [], idx: -1};
-const snap = () => JSON.parse(JSON.stringify({place: S.place, keep: S.keep, exp: S.exp, k: S.k, how: S.how, proc: S.proc, stamp}));
+const snap = () => JSON.parse(JSON.stringify({place: S.place, keep: S.keep, exp: S.exp, print: S.print, k: S.k, how: S.how, proc: S.proc, stamp}));
 // older saves may hold 'balanced' or 'compact': both are now stacked
-function restore(st) { const c = JSON.parse(JSON.stringify(st)); S.place = c.place; S.keep = c.keep || {}; S.exp = c.place.map((_, i) => ({...EXPORT_DEF, ...c.exp?.[i]})); S.k = c.k; S.how = c.how === 'flat' ? 'flat' : 'stacked'; S.proc = {...PDEF, ...c.proc}; stamp = c.stamp;
+function restore(st) { const c = JSON.parse(JSON.stringify(st)); S.place = c.place; S.keep = c.keep || {}; S.print = c.print?.prints?.length === c.place.length ? c.print : null; S.exp = c.place.map((_, i) => ({...EXPORT_DEF, ...c.exp?.[i]})); S.k = c.k; S.how = c.how === 'flat' ? 'flat' : 'stacked'; S.proc = {...PDEF, ...c.proc}; stamp = c.stamp;
   S.sel = S.sel.filter(i => i < S.place.length);
-  LOG = genLog(S.proc); logVer++; chkDirty = true; keepUI(); }
+  LOG = genLog(S.proc); logVer++; chkDirty = true; keepUI(); printUI(); }
 function commit() {
   const st = snap(), js = JSON.stringify(st); if (H.list[H.idx] && JSON.stringify(H.list[H.idx]) === js) return;
   H.list = H.list.slice(0, H.idx + 1); H.list.push(st); if (H.list.length > HMAX) H.list.shift(); H.idx = H.list.length - 1;

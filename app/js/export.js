@@ -1,4 +1,5 @@
-// Export: each part in its print pose (the log's up is the print's up) with thin modifier skins on its earlywood,
+// Export: each part in its print pose (the log's up is the print's up, unless a print layout gives the part another
+// pose: the rings still come from where it sits in the log) with thin modifier skins on its earlywood,
 // fuzzy skin on the earlywood of its free sides (sunk by the fuzz thickness), written as a PrusaSlicer 3 or an OrcaSlicer project.
 //
 // Everything works on the part's surface: the mesh is refined (long edges, edges where the rings bend, edges that
@@ -133,10 +134,12 @@ export function contactMeshes(parts) {
     return {v, f: new Uint32Array(out)}; });
 }
 // the triangles that will get fuzzy skin (on their earlywood), over the same meshes as contactMeshes: [f]
-export function fuzzFaces(parts, place, keep, exp) {
+// prints: the print layout's poses (per part {M: assembly -> print} or null: as it lies in the log)
+const printPose = (p, pl, pr) => pr?.M || viewFromWorld(p, pl);
+export function fuzzFaces(parts, place, keep, exp, prints) {
   return parts.map((p, i) => {
     const o = {...EXPORT_DEF, ...exp?.[i]}; if (!fuzzOn(o)) return new Uint32Array(0);
-    const {S, F, own, joint} = prep(parts, i), M = viewFromWorld(p, place[i]), ks = new Set(keep?.[i] || []);
+    const {S, F, own, joint} = prep(parts, i), M = printPose(p, place[i], prints?.[i]), ks = new Set(keep?.[i] || []);
     const X = printCoords(S.P, M), out = [], side = sideTest(p, M, o.faces);
     for (let t = 0; t < F.length; t += 3) { const v = [F[t], F[t+1], F[t+2]];
       if (ks.has(own[t/3]) || joint[t/3]) continue;
@@ -182,22 +185,23 @@ function rayHits(o, d, v, f, t) {   // Möller–Trumbore, any hit ahead
 }
 
 // ---------- one part ----------
-// returns {part: {v, f}, mods: [{name, kind, v, f}], recessed: bool} in the print frame (mm, z up, not yet on the bed)
-export function buildPart(parts, i, pl, k, L, keep, opts, MFw) {
-  const p = parts[i], M = viewFromWorld(p, pl), near = contactTest(parts, i), keepSet = new Set(keep || []), side = sideTest(p, M, opts.faces);
-  const S = {P: [], X: [], r: [], c: []};
-  const toX = w => [0,1,2].map(j => M[4*j]*w[0] + M[4*j+1]*w[1] + M[4*j+2]*w[2] + M[4*j+3]);
-  const rhoX = x => rhoAt(L, x[1]/k, x[2]/k, x[0]/k);
-  const add = w => { const x = toX(w); S.P.push(...w); S.X.push(...x); S.r.push(rhoX(x)); S.c.push(near(...w)); return S.r.length - 1; };
+// returns {part: {v, f}, mods: [{name, kind, v, f}], recessed: bool} in the print frame (mm, z up, not yet on the bed).
+// pr: the part's pose in the print layout ({M: assembly -> print}), or null to print it as it lies in the log.
+export function buildPart(parts, i, pl, k, L, keep, opts, MFw, pr) {
+  const p = parts[i], M = viewFromWorld(p, pl), P = printPose(p, pl, pr), near = contactTest(parts, i), keepSet = new Set(keep || []), side = sideTest(p, P, opts.faces);
+  const S = {P: [], X: [], r: [], c: [], a: []};   // a: how far along the log (mm), for its ends
+  const tf = (A, w) => [0,1,2].map(j => A[4*j]*w[0] + A[4*j+1]*w[1] + A[4*j+2]*w[2] + A[4*j+3]);
+  const toX = w => tf(P, w), rhoW = w => { const x = tf(M, w); return rhoAt(L, x[1]/k, x[2]/k, x[0]/k); };
+  const add = w => { S.P.push(...w); S.X.push(...toX(w)); S.r.push(rhoW(w)); S.a.push(tf(M, w)[0]); S.c.push(near(...w)); return S.r.length - 1; };
   for (let j = 0; j < p.v.length; j += 3) add([p.v[j], p.v[j+1], p.v[j+2]]);
-  const {F, own} = refine(S, [...p.f], Array.from({length: p.f.length/3}, (_, t) => t), add, w => rhoX(toX(w)), k);
+  const {F, own} = refine(S, [...p.f], Array.from({length: p.f.length/3}, (_, t) => t), add, rhoW, k);
 
   // cut each triangle along the band boundaries; new points sit on refined edges, keyed by (edge, level)
-  const B = L.B, levels = [], edgePts = new Map(), X = S.X, R = S.r;
+  const B = L.B, levels = [], edgePts = new Map(), X = S.X, R = S.r, A = S.a;
   for (let j = 1; j < B.length && B[j] < LOGR; j++) levels.push(B[j]); levels.push(LOGR);
   const pt = (u, v, li) => { if (u > v) [u, v] = [v, u]; const key = `${u}_${v}_${li}`; let id = edgePts.get(key);
     if (id === undefined) { const t = (levels[li] - R[u])/(R[v] - R[u]); id = R.length;
-      X.push(X[3*u] + t*(X[3*v]-X[3*u]), X[3*u+1] + t*(X[3*v+1]-X[3*u+1]), X[3*u+2] + t*(X[3*v+2]-X[3*u+2])); R.push(levels[li]); edgePts.set(key, id); }
+      X.push(X[3*u] + t*(X[3*v]-X[3*u]), X[3*u+1] + t*(X[3*v+1]-X[3*u+1]), X[3*u+2] + t*(X[3*v+2]-X[3*u+2])); A.push(A[u] + t*(A[v]-A[u])); R.push(levels[li]); edgePts.set(key, id); }
     return id; };
   const lvlIdx = r => { let lo = 0, hi = levels.length; while (lo < hi) { const m = (lo+hi) >> 1; if (levels[m] <= r) lo = m+1; else hi = m; } return lo; };   // first level > r
   const groups = {top: [], side: [], edge: []}, levelsTop = new Map(), merge = opts.merge && opts.finish !== 'none' && MFw;
@@ -215,7 +219,7 @@ export function buildPart(parts, i, pl, k, L, keep, opts, MFw) {
         lv.all.push(...v); g = lv.early; }
     }
     const rs = v.map(x => R[x]), l0 = lvlIdx(Math.min(...rs)), l1 = lvlIdx(Math.max(...rs));   // levels l0..l1-1 cross it
-    const early = (ids, rm) => { if (rm >= LOGR) return false; const zc = (X[3*ids[0]] + X[3*ids[1]] + X[3*ids[2]])/3; if (Math.abs(zc) > zEnd) return false;
+    const early = (ids, rm) => { if (rm >= LOGR) return false; const zc = (A[ids[0]] + A[ids[1]] + A[ids[2]])/3; if (Math.abs(zc) > zEnd) return false;
       return (bandOf(L, rm) % 2 === 1) !== !!opts.invert; };
     if (l0 === l1) { if (early(v, (rs[0]+rs[1]+rs[2])/3)) g.push(...v); continue; }
     // polygon points: {id, e: [u, v] original edge or null}
@@ -344,31 +348,36 @@ function prism(tris, X, mode, fuzz = 0) {
 // slicer: 'prusa' (PrusaSlicer 3) or 'orca' (OrcaSlicer / Bambu Studio). Settings are written with PrusaSlicer's
 // names and renamed for Orca (ORCA_KEYS).
 export const SLICERS = {prusa: 'PrusaSlicer 3', orca: 'OrcaSlicer'};
-export async function exportProject(parts, place, k, proc, keep, opts, onProgress, slicer = 'prusa') {
+export async function exportProject(parts, place, k, proc, keep, opts, onProgress, slicer = 'prusa', prints = null) {
   const L = genLog(proc), MFw = await loadManifold(), objs = [], notes = [];
   for (let i = 0; i < parts.length; i++) {
     onProgress?.(i, parts.length);
-    const b = buildPart(parts, i, place[i], k, L, keep?.[i], opts[i], MFw);
+    const b = buildPart(parts, i, place[i], k, L, keep?.[i], opts[i], MFw, prints?.[i]);
     if (b.mods.some(m => m.kind === 'edge') && !b.recessed) notes.push(parts[i].name);
     objs.push({name: parts[i].name, opts: opts[i], ...b});
   }
-  bedLayout(objs);
+  // parts that print in one object of the print layout (a print-in-place hinge) stay one object, as laid out there
+  const groups = new Map();
+  objs.forEach((o, i) => { const key = prints?.[i] ? 'p' + prints[i].obj : 'i' + i; if (!groups.has(key)) groups.set(key, []); groups.get(key).push(o); });
+  bedLayout([...groups.values()]);
   const cfg = (o, kind) => { const top = FINISHES[o.finish]?.[1], grain = top ? {fill_angle: 135, ...top} : {};
     return kind === 'edge' ? {...grain, fuzzy_skin: 'external', fuzzy_skin_thickness: +o.fuzz, fuzzy_skin_point_dist: +o.pdist} : grain; };
-  const objects = objs.map(o => ({name: o.name, config: {fill_angle: 45, ironing: false},
-    volumes: [{name: o.name, type: 'ModelPart', config: {}, ...o.part},
-      ...o.mods.map(m => ({name: `${o.name} ${m.name}`, type: 'ParameterModifier', config: cfg(o.opts, m.kind), v: m.v, f: m.f}))]}));
+  const objects = [...groups.values()].map(g => ({name: g.map(o => o.name).join(' + '), config: {fill_angle: 45, ironing: false},
+    volumes: g.flatMap(o => [{name: o.name, type: 'ModelPart', config: {}, ...o.part},
+      ...o.mods.map(m => ({name: `${o.name} ${m.name}`, type: 'ParameterModifier', config: cfg(o.opts, m.kind), v: m.v, f: m.f}))])}));
   return {files: slicer === 'orca' ? orcaProject(objects) : project(objects), notes};
 }
 
-// put the parts side by side on the bed (the user arranges them in the slicer)
-function bedLayout(objs, W = 230, gap = 6) {
+// put the objects (each a group of parts, kept as they are to each other) side by side on the bed; the user
+// arranges them in the slicer
+function bedLayout(groups, W = 230, gap = 6) {
   let x = 10, y = 10, row = 0;
-  for (const o of objs) {
-    const b = box(o.part.v), w = b.max[0] - b.min[0], d = b.max[1] - b.min[1];
+  for (const g of groups) {
+    const bs = g.map(o => box(o.part.v)), b = {min: [0,1,2].map(k => Math.min(...bs.map(q => q.min[k]))), max: [0,1,2].map(k => Math.max(...bs.map(q => q.max[k])))};
+    const w = b.max[0] - b.min[0], d = b.max[1] - b.min[1];
     if (x > 10 && x + w > W) { x = 10; y += row + gap; row = 0; }
     const s = [x - b.min[0], y - b.min[1], -b.min[2]];
-    for (const m of [o.part, ...o.mods]) { const v = m.v; for (let j = 0; j < v.length; j += 3) { v[j] += s[0]; v[j+1] += s[1]; v[j+2] += s[2]; } }
+    for (const o of g) for (const m of [o.part, ...o.mods]) { const v = m.v; for (let j = 0; j < v.length; j += 3) { v[j] += s[0]; v[j+1] += s[1]; v[j+2] += s[2]; } }
     x += w + gap; row = Math.max(row, d);
   }
 }

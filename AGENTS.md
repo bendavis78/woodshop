@@ -31,14 +31,14 @@ Earlywood = dark band = odd band index; latewood = light.
 ## Layout
 
 - `app/`: the page. `index.html` (markup + CSS) and `js/` (ES modules, no build step):
-  `log.js` (generator + CPU field + GLSL twin), `mat.js`, `mesh.js` (split, box axes, exposure), `importers.js`
+  `log.js` (generator + CPU field + GLSL twin), `mat.js`, `mesh.js` (split, box axes, exposure, print-layout matching), `importers.js`
   (3MF / STL / OBJ), `layout.js` (placement maths, packing, checks), `render.js` (WebGL2),
   `tasks.js` + `worker.js` (heavy steps off the main thread), `gizmo.js` (move / rotate handles in the log view),
   `viewcube.js` (the views' orientation cubes), `sample.js` (the kumiko box),
   `export.js` (joints, earlywood skins, fuzz recess, the PrusaSlicer 3 project), `main.js` (UI). The kumiko box is the sample assembly (`meta.json`, `parts.b64.txt`: base64, since the artifact
   host serves no raw binary).
 - `tests/`: `node --test tests/` (or `npm test`; run `npm install` once for manifold-3d): splitting, box axes, packing,
-  export (kumiko box and synthetic assemblies).
+  export (kumiko box and synthetic assemblies), print layouts (matching parts by shape, print poses, grouping).
 - `research/`: Python used to measure PandaN's log and design the generator (`proclog.py` is the numpy twin of the
   JS generator; seeds do not match between the two).
 

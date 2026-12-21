@@ -17,7 +17,7 @@ h1 small{font:400 14px Inter,sans-serif;color:var(--mute);margin-left:8px}
 #app{display:grid;height:100vh;height:100dvh;grid-template:"top top" auto "views panel" minmax(0,1fr)/minmax(0,1fr) minmax(320px,390px);gap:10px;padding:0 12px 12px}
 #top{grid-area:top;display:flex;align-items:center;gap:8px 12px;padding-top:10px}
 #top h1{flex:1}
-#views{grid-area:views;display:grid;gap:10px;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr)}
+#views{grid-area:views;position:relative;display:grid;gap:10px;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr)}
 #views[data-view=asm]{grid-template-columns:minmax(0,1fr)}#views[data-view=asm] #logpane{display:none}
 #views[data-view=log]{grid-template-columns:minmax(0,1fr)}#views[data-view=log] #stage{display:none}
 .pane{position:relative;background:#1b1511;border-radius:10px;overflow:hidden;touch-action:none;min-height:0}
@@ -34,7 +34,7 @@ fieldset.psel,fieldset#fuzzctl{border:0;margin:0;padding:0;min-width:0}
 fieldset:disabled *{pointer-events:none}   /* hovering shows the fieldset's tooltip: how to turn it on */
 canvas.v{width:100%;height:100%;display:block;cursor:grab}
 canvas.v:active{cursor:grabbing}
-#status{position:absolute;inset:0;display:grid;place-items:center;color:#f1e7da;font:500 16px "Space Grotesk",sans-serif;text-align:center;padding:20px;background:#1b1511d0;pointer-events:none}
+#status{position:absolute;inset:0;display:grid;place-items:center;color:#f1e7da;font:500 16px "Space Grotesk",sans-serif;text-align:center;padding:20px;background:#1b1511d0;pointer-events:none;border-radius:10px;z-index:6}
 #status[hidden]{display:none}
 #status.err{color:#ffb4a8}
 #drop{position:fixed;inset:0;z-index:20;display:grid;place-items:center;background:#e0531f22;border:4px dashed var(--acc);font:600 22px "Space Grotesk",sans-serif;color:var(--ink);pointer-events:none}
@@ -171,6 +171,7 @@ dialog .cardhd{margin-bottom:10px}
 #gl.marking{cursor:crosshair}
 #fuzzctl.off{opacity:.4}
 .sep{border-top:1px solid var(--line);margin-top:18px;padding-top:14px}
+.ptxt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .kcount{color:var(--mute,#9b8b7a);font-size:13px}
 #tp-export select{width:100%}
 #repack.acc{background:var(--acc);border-color:var(--acc);color:#fff}
@@ -212,7 +213,6 @@ dialog .cardhd{margin-bottom:10px}
     <div class="tools"><label class="tog"><input type="checkbox" role="switch" id="explode">Explode</label><label class="tog" title="Show only the selected parts"><input type="checkbox" role="switch" id="isolate">Isolate</label></div>
     <div class="key"><span><i id="sw_e"></i>earlywood</span><span><i id="sw_l"></i>latewood</span><span><i id="sw_o"></i>outside</span><span class="xk" hidden><i class="pat-j"></i>joint</span><span class="xk" hidden><i class="pat-x"></i>excluded</span><span class="xk" hidden><i class="pat-f"></i>fuzzy</span></div>
     <div class="nav"><canvas id="acube" class="cube" aria-label="View cube: click a face, edge or corner to look from there, or drag it to turn the view"></canvas><div><button class="ib palb" data-pal="stage" aria-label="Colours" title="Colours" aria-expanded="false" aria-controls="colpop"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 0 0 0 18c1.1 0 1.8-.8 1.8-1.8 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-1 .8-1.8 1.8-1.8H17a4 4 0 0 0 4-4c0-4.4-4-8-9-8z"/><circle cx="7.5" cy="11.5" r="1"/><circle cx="10.5" cy="7.5" r="1"/><circle cx="15" cy="7.5" r="1"/></svg></button><button class="ib" id="v-home" aria-label="Home view" title="Home view"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11 12 4l9 7"/><path d="M5 10v10h5v-6h4v6h5V10"/></svg></button></div></div>
-    <div id="status">Loading…</div>
   </section>
   <section id="logpane" class="pane">
     <canvas id="logv" class="v" aria-label="3D view of the log with the parts inside and three section cuts; click a part to select it; drag to turn, middle or shift drag to pan, scroll or pinch to zoom"></canvas>
@@ -221,6 +221,7 @@ dialog .cardhd{margin-bottom:10px}
     <div class="nav"><canvas id="lcube" class="cube" aria-label="View cube: click a face, edge or corner to look from there, or drag it to turn the view"></canvas><div><button class="ib palb" data-pal="logpane" aria-label="Colours" title="Colours" aria-expanded="false" aria-controls="colpop"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 0 0 0 18c1.1 0 1.8-.8 1.8-1.8 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-1 .8-1.8 1.8-1.8H17a4 4 0 0 0 4-4c0-4.4-4-8-9-8z"/><circle cx="7.5" cy="11.5" r="1"/><circle cx="10.5" cy="7.5" r="1"/><circle cx="15" cy="7.5" r="1"/></svg></button><button class="ib" id="l-home" aria-label="Home view" title="Home view"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11 12 4l9 7"/><path d="M5 10v10h5v-6h4v6h5V10"/></svg></button><button class="ib" id="l-all" aria-label="Whole log" title="Whole log"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/><ellipse cx="12" cy="12" rx="3.5" ry="5"/></svg></button></div></div>
     <div class="drawer" id="ldrawer"><button class="drawhd" id="lopt" aria-expanded="true" aria-controls="lopts" title="Show or hide the view options"><svg class="chev" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 15 6-6 6 6"/></svg>View</button><div class="drawbody" id="lopts"><div><div id="cuts"></div></div></div></div>
   </section>
+  <div id="status">Loading…</div>
 </div>
 <aside id="panel">
   <div role="tablist" aria-label="Controls">
@@ -259,7 +260,9 @@ dialog .cardhd{margin-bottom:10px}
     </fieldset>
     <div class="plisthd sep"><h2>Excluded faces</h2><span class="kcount" id="kcount"></span></div>
     <div class="split"><label class="tog" title="Click faces in the assembly view to exclude them from fuzzy skin"><input type="checkbox" role="switch" id="kmark">Mark by clicking</label><button class="btn" id="kclear" data-off="No faces are excluded: turn on Mark by clicking, then click faces in the assembly view">Clear all</button></div>
-    <div class="row sep"><label for="slicer">Slicer</label><select id="slicer" class="span2" title="Which slicer the project is written for: its setting names and file layout differ"></select></div>
+    <div class="row sep"><label for="pload">Print layout</label><button class="btn ptxt" id="pload">Open…</button><button class="btn" id="pclear" data-off="No print layout: each part prints as it lies in the log">Clear</button></div>
+    <input type="file" id="pfile" accept=".3mf,.stl,.obj" hidden>
+    <div class="row"><label for="slicer">Slicer</label><select id="slicer" class="span2" title="Which slicer the project is written for: its setting names and file layout differ"></select></div>
     <button class="btn acc wide" id="export" data-off="Exporting…">Export 3MF</button>
   </div>
 </aside>

@@ -150,3 +150,71 @@ export function rayBox(o, d, b) {
   }
   return true;
 }
+
+// ---------- print layout: find each part among the bodies of an as-printed file ----------
+// Volume, centroid and inertia (second moments about the centroid) of a closed mesh.
+function moments(v, f) {
+  const o = [v[0], v[1], v[2]]; let V = 0; const c = [0, 0, 0], M = [0, 0, 0, 0, 0, 0];   // xx xy xz yy yz zz, about o
+  for (let t = 0; t < f.length; t += 3) {
+    const p = [0, 1, 2].map(j => [v[3*f[t+j]] - o[0], v[3*f[t+j]+1] - o[1], v[3*f[t+j]+2] - o[2]]);
+    const d = dot(p[0], cross(p[1], p[2])), s = [0, 1, 2].map(k => p[0][k] + p[1][k] + p[2][k]);
+    V += d/6; for (let k = 0; k < 3; k++) c[k] += d/24*s[k];
+    const m = (a, b) => d/120*(p[0][a]*p[0][b] + p[1][a]*p[1][b] + p[2][a]*p[2][b] + s[a]*s[b]);
+    M[0] += m(0, 0); M[1] += m(0, 1); M[2] += m(0, 2); M[3] += m(1, 1); M[4] += m(1, 2); M[5] += m(2, 2);
+  }
+  const g = c.map(x => x/V), C = [M[0]/V - g[0]*g[0], M[1]/V - g[0]*g[1], M[2]/V - g[0]*g[2], M[3]/V - g[1]*g[1], M[4]/V - g[1]*g[2], M[5]/V - g[2]*g[2]];
+  const E = eigvecs(C), lam = E.map(e => e[0]*(C[0]*e[0] + C[1]*e[1] + C[2]*e[2]) + e[1]*(C[1]*e[0] + C[3]*e[1] + C[4]*e[2]) + e[2]*(C[2]*e[0] + C[4]*e[1] + C[5]*e[2]));
+  const ord = [0, 1, 2].sort((a, b) => lam[a] - lam[b]);
+  const F = ord.map(i => E[i]); F[2] = cross(F[0], F[1]);   // right-handed, so every candidate below is a turn, not a mirror
+  return {V, c: g.map((x, k) => x + o[k]), E: F, lam: ord.map(i => lam[i])};
+}
+// mean distance (capped at 1 mm) from sample points, moved by (R, t), to the nearest vertex of B
+function vertexGrid(v) {
+  const G = new Map(), key = (x, y, z) => `${x},${y},${z}`;
+  for (let i = 0; i < v.length; i += 3) { const k = key(Math.floor(v[i]), Math.floor(v[i+1]), Math.floor(v[i+2])); const l = G.get(k); if (l) l.push(i); else G.set(k, [i]); }
+  return (p) => { let b = 1; const c = p.map(Math.floor);
+    for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) for (let z = -1; z <= 1; z++) for (const i of G.get(key(c[0]+x, c[1]+y, c[2]+z)) || [])
+      b = Math.min(b, Math.hypot(v[i] - p[0], v[i+1] - p[1], v[i+2] - p[2]));
+    return b; };
+}
+const rot = (R, p) => [R[0]*p[0] + R[1]*p[1] + R[2]*p[2], R[3]*p[0] + R[4]*p[1] + R[5]*p[2], R[6]*p[0] + R[7]*p[1] + R[8]*p[2]];
+// R (row-major 3x3) taking unit frame A onto frame B: R = Σ B_k A_kᵀ
+const frameRot = (A, B) => [0, 1, 2].flatMap(i => [0, 1, 2].map(j => B[0][i]*A[0][j] + B[1][i]*A[1][j] + B[2][i]*A[2][j]));
+const turnAbout = (a, deg) => { const r = deg*Math.PI/180, c = Math.cos(r), s = Math.sin(r), C = 1 - c, [x, y, z] = a;
+  return [c + x*x*C, x*y*C - z*s, x*z*C + y*s, y*x*C + z*s, c + y*y*C, y*z*C - x*s, z*x*C - y*s, z*y*C + x*s, c + z*z*C]; };
+const m33 = (A, B) => [0, 1, 2].flatMap(i => [0, 1, 2].map(j => A[3*i]*B[j] + A[3*i+1]*B[3+j] + A[3*i+2]*B[6+j]));
+
+// The rigid motion (4x4, row-major) that puts mesh a onto mesh b, or null if b is not a moved copy of a (mirror
+// images don't count). Inertia axes give the candidates; where two axes have (almost) the same inertia, turns about
+// the third are tried too. The best candidate must bring a's vertices onto b's (mean 0.02 mm).
+export function rigidMatch(a, b, ma = moments(a.v, a.f), mb = moments(b.v, b.f), near = vertexGrid(b.v)) {
+  if (Math.abs(ma.V - mb.V) > .01*Math.abs(ma.V) || ma.lam.some((l, k) => Math.abs(l - mb.lam[k]) > .02*Math.max(mb.lam[2], 1e-9))) return null;
+  const n = a.v.length/3, st = Math.max(1, Math.floor(n/300)), S = [];
+  for (let i = 0; i < n; i += st) S.push([a.v[3*i] - ma.c[0], a.v[3*i+1] - ma.c[1], a.v[3*i+2] - ma.c[2]]);
+  const err = R => { let s = 0; for (const p of S) { const q = rot(R, p); s += near([q[0] + mb.c[0], q[1] + mb.c[1], q[2] + mb.c[2]]); } return s/S.length; };
+  const same = (i, j) => Math.abs(ma.lam[i] - ma.lam[j]) < .03*ma.lam[2];
+  const cands = [];
+  for (const s of [[1,1,1], [1,-1,-1], [-1,1,-1], [-1,-1,1]]) cands.push(frameRot(ma.E, mb.E.map((e, k) => e.map(x => x*s[k]))));
+  const axis = same(0, 1) && !same(1, 2) ? 2 : same(1, 2) && !same(0, 1) ? 0 : same(0, 1) ? -1 : null;
+  let best = {e: Infinity, R: null};
+  const tryR = R => { const e = err(R); if (e < best.e) best = {e, R}; };
+  if (axis === null) cands.forEach(tryR);
+  else if (axis >= 0) {   // turns about the distinct axis (in b's frame), 1°, then refined
+    for (const R0 of cands) for (let d = 0; d < 360; d++) tryR(m33(turnAbout(mb.E[axis], d), R0));
+    for (let h = .5; h > .002; h /= 2) { const R0 = best.R; for (const d of [-h, h]) tryR(m33(turnAbout(mb.E[axis], d), R0)); }
+  } else for (const R0 of cands) for (const q of [[1,0,0],[0,1,0],[0,0,1]]) for (const d of [0, 90, 180, 270]) for (const w of [0, 90, 180])   // a cube: its 24 turns
+    tryR(m33(turnAbout(q, d), m33(turnAbout([1,0,0], w), R0)));
+  if (!(best.e < .02)) return null;
+  const R = best.R, t = [0, 1, 2].map(k => mb.c[k] - (R[3*k]*ma.c[0] + R[3*k+1]*ma.c[1] + R[3*k+2]*ma.c[2]));
+  return [R[0], R[1], R[2], t[0], R[3], R[4], R[5], t[1], R[6], R[7], R[8], t[2], 0, 0, 0, 1];
+}
+// parts [{v, f}] of the assembly, bodies [{v, f, obj}] of the as-printed file -> per part {M: assembly -> print
+// (4x4), obj: the file's object it prints in} or null if it isn't there. Each body is used once.
+export function matchPrint(parts, bodies) {
+  const mb = bodies.map(b => moments(b.v, b.f)), grids = [], used = new Set();
+  return parts.map(p => { const ma = moments(p.v, p.f);
+    for (let j = 0; j < bodies.length; j++) { if (used.has(j)) continue;
+      const M = rigidMatch(p, bodies[j], ma, mb[j], grids[j] ||= vertexGrid(bodies[j].v));
+      if (M) { used.add(j); return {M, obj: bodies[j].obj}; } }
+    return null; });
+}

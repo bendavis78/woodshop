@@ -16,11 +16,11 @@ export async function readAssembly(name, buf) {
   else if (ext === 'obj') objs = readOBJ(new TextDecoder().decode(buf), base(name));
   else throw new Error(`Woodshop can't read .${ext} files. Use 3MF, STL or OBJ.`);
   const parts = [];
-  for (const o of objs) {
+  for (const [n, o] of objs.entries()) { const obj = o.item ?? n;   // obj: which of the file's objects a part came from (print layouts keep those together)
     if (!o.f.length) continue;
     const bodies = splitShells(o.v, o.f);
     for (const b of bodies) if (volume(b.v, b.f) < 0) flip(b.f);   // inside out (wound the wrong way): turn it right side out
-    bodies.forEach((b, i) => parts.push({name: bodies.length < 2 ? o.name : objs.length === 1 ? `Part ${i+1}` : `${o.name} ${i+1}`, v: b.v, f: b.f}));
+    bodies.forEach((b, i) => parts.push({name: bodies.length < 2 ? o.name : objs.length === 1 ? `Part ${i+1}` : `${o.name} ${i+1}`, v: b.v, f: b.f, obj}));
   }
   if (!parts.length) throw new Error('No triangles found in that file.');
   const seen = new Map();   // keep names unique
@@ -73,17 +73,18 @@ async function read3MF(buf) {
   const rootPath = Object.keys(models).find(k => /^\/3D\/3dmodel\.model$/i.test(k)) || Object.keys(models)[0];
   if (!rootPath) throw new Error('This 3MF has no model file.');
   const out = [];
+  let item = 0;   // the build item each mesh belongs to
   const place = (path, id, M, nameHint) => {
     const mdl = models[path], o = mdl?.objects[id]; if (!o) return;
     const nm = o.name || nameHint || `object ${id}`;
     if (o.mesh) { const v = new Float32Array(o.mesh.v.length);
       for (let i = 0; i < v.length; i += 3) { const x = o.mesh.v[i], y = o.mesh.v[i+1], z = o.mesh.v[i+2];
         for (let k = 0; k < 3; k++) v[i+k] = (x*M[k] + y*M[3+k] + z*M[6+k] + M[9+k])*mdl.unit; }
-      out.push({name: nm, v, f: o.mesh.f}); }
+      out.push({name: nm, v, f: o.mesh.f, item}); }
     for (const c of o.comps) place(c.path ? '/' + c.path.replace(/^\//, '') : path, c.id, mul(c.M, M), o.comps.length > 1 ? null : nm);
   };
   const root = models[rootPath];
-  for (const it of root.build) place(it.path ? '/' + it.path.replace(/^\//, '') : rootPath, it.id, it.M);
+  for (const it of root.build) { place(it.path ? '/' + it.path.replace(/^\//, '') : rootPath, it.id, it.M); item++; }
   return out;
 }
 const ID = [1,0,0, 0,1,0, 0,0,1, 0,0,0];
