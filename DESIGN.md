@@ -307,3 +307,8 @@ restored when the same file is opened again (keyed by name and every part's box)
   with the base). A per-part print turn was rejected: it can't express print-in-place parts, whose relative pose must
   be exact. Parts not found in the file print as in the log (the status line names them). The layout is stored as
   poses (not the file) in the history and saved layouts. Supersedes "a part prints the way it lies in the log".
+- 2026-12-20: on an upright phone the views fill the screen and the controls are a **bottom sheet** under them, with
+  a handle: drag it to any height and it snaps to peek (just the tabs), half or full; a tap steps up a size. The log
+  view's cut controls move from its View drawer into the sheet's **View** tab, shown only while the log view is. **Both** is hidden at 820 px and
+  below (two views too small to use). The colours / home / whole-log buttons sit left of the view cube, on the top
+  row. Desktop and landscape are unchanged.

@@ -422,11 +422,53 @@ function showTab(id, focus) {
 for (const t of TABS) {
   t.addEventListener('click', () => showTab(t.id.slice(4)));
   t.addEventListener('keydown', e => { const i = TABS.indexOf(t), d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
-    if (d) { e.preventDefault(); showTab(TABS[(i + d + TABS.length) % TABS.length].id.slice(4), true); } }); }
-function showView(v) { $('views').dataset.view = v; for (const b of $('viewsw').children) b.setAttribute('aria-pressed', b.dataset.v === v); UI.view = v; LS.set(UIK, UI); dirty = true; }
+    if (d) { e.preventDefault(); const on = TABS.filter(x => !x.hidden), j = on.indexOf(t); showTab(on[(j + d + on.length) % on.length].id.slice(4), true); } }); }
+function showView(v) { $('views').dataset.view = v; for (const b of $('viewsw').children) b.setAttribute('aria-pressed', b.dataset.v === v); UI.view = v; LS.set(UIK, UI); dirty = true; viewTab(); }
+// the sheet's View tab (phone, upright) holds the log view's cuts: there only while the log view is showing
+function viewTab() {
+  const off = !matchMedia('(max-width:820px) and (orientation:portrait)').matches || UI.view === 'asm';
+  $('tab-view').hidden = off; if (off && UI.tab === 'view') showTab('log');
+}
 for (const b of $('viewsw').children) b.addEventListener('click', () => showView(b.dataset.v));
 showTab(TABS.some(t => t.id === 'tab-' + UI.tab) ? UI.tab : 'parts'); showOpts(UI.drawer ?? !matchMedia('(max-width:820px)').matches); gizmoUI(); showView(['asm', 'both', 'log'].includes(UI.view) ? UI.view : 'both');
 
+// ---------- phone, upright: the controls are a bottom sheet with three heights; the cut controls are its View tab ----------
+const phone = matchMedia('(max-width:820px) and (orientation:portrait)'), small = matchMedia('(max-width:820px)');
+const SHEETS = ['peek', 'half', 'full'];
+function sheetPx(name) {
+  const app = $('app'), avail = app.clientHeight - $('top').offsetHeight;
+  const peek = $('grab').offsetHeight + document.querySelector('[role=tablist]').offsetHeight + 2;
+  return Math.round(name === 'peek' ? peek : name === 'full' ? Math.max(peek, avail - 150) : Math.max(peek, avail*.5));
+}
+function setSheet(name, px) {
+  if (!phone.matches) { $('app').style.removeProperty('--sheet'); return; }
+  if (name) { UI.sheet = name; LS.set(UIK, UI); }
+  $('app').style.setProperty('--sheet', (px ?? sheetPx(UI.sheet)) + 'px'); dirty = true;
+}
+function phoneLayout() {
+  const on = phone.matches;
+  (on ? $('tp-view') : $('lopts').firstElementChild).append($('cuts'));
+  viewTab();
+  if (small.matches && UI.view === 'both') showView('asm');
+  if (!SHEETS.includes(UI.sheet)) UI.sheet = 'half';
+  setSheet();
+}
+phone.addEventListener('change', phoneLayout); small.addEventListener('change', phoneLayout);
+addEventListener('resize', () => setSheet());
+phoneLayout();
+// drag the handle to any height; letting go snaps to the nearest of the three. A tap steps up (full: back to peek).
+{ const g = $('grab'); let y0 = 0, h0 = 0, moved = false;
+  g.addEventListener('pointerdown', e => { if (!phone.matches) return; g.setPointerCapture(e.pointerId); y0 = e.clientY; h0 = $('panel').offsetHeight; moved = false; $('app').classList.add('dragging'); });
+  g.addEventListener('pointermove', e => { if (!g.hasPointerCapture(e.pointerId)) return; const dy = y0 - e.clientY; if (Math.abs(dy) > 4) moved = true;
+    if (moved) setSheet(null, Math.min(sheetPx('full'), Math.max(sheetPx('peek'), h0 + dy))); });
+  const up = e => { if (!g.hasPointerCapture(e.pointerId)) return; g.releasePointerCapture(e.pointerId); $('app').classList.remove('dragging');
+    if (!moved) return;
+    const h = $('panel').offsetHeight; setSheet(SHEETS.reduce((a, b) => Math.abs(sheetPx(b) - h) < Math.abs(sheetPx(a) - h) ? b : a)); };
+  g.addEventListener('pointerup', up); g.addEventListener('pointercancel', up);
+  g.addEventListener('click', () => { if (!moved) setSheet(SHEETS[(SHEETS.indexOf(UI.sheet) + 1) % 3]); moved = false; });
+  // a tab picked while the sheet only peeks opens it to half
+  for (const t of TABS) t.addEventListener('click', () => { if (phone.matches && UI.sheet === 'peek') setSheet('half'); });
+}
 
 // ---------- colours: the palette button in either view opens them ----------
 // e / l: earlywood / latewood bands, o: outside the log, s: selected parts, u: parts not selected (log view)
